@@ -448,6 +448,117 @@ fn hostile_text_stays_inside_its_own_value() {
 }
 
 #[test]
+fn only_web_pages_are_kept_as_the_events_url() {
+    for page in [
+        "javascript:alert(document.cookie)",
+        "JavaScript:alert(1)",
+        " javascript:alert(1)",
+        "data:text/html,<script>alert(1)</script>",
+        "vbscript:msgbox(1)",
+        "file:///etc/passwd",
+    ] {
+        let event = Event::create("Launch")
+            .starts_at(at("2026-12-11T15:00:00Z"))
+            .url(page);
+        let ics = Calendar::default().event(event).to_ics().unwrap();
+        assert!(
+            !vevent(&ics).iter().any(|line| line.starts_with("URL")),
+            "{page:?}: {ics}"
+        );
+    }
+    for page in ["https://acme.test/launch", "HTTP://acme.test/launch"] {
+        let event = Event::create("Launch")
+            .starts_at(at("2026-12-11T15:00:00Z"))
+            .url(page);
+        let ics = Calendar::default().event(event).to_ics().unwrap();
+        assert!(
+            vevent(&ics).contains(&format!("URL:{page}")),
+            "{page:?}: {ics}"
+        );
+    }
+}
+
+#[test]
+fn a_repeat_on_a_number_no_calendar_can_read_cant_be_written() {
+    for (repeat, part, range) in [
+        (Repeat::yearly().in_month(13), "in_month(13)", "1 to 12"),
+        (Repeat::yearly().in_month(0), "in_month(0)", "1 to 12"),
+        (Repeat::monthly().on_day(0), "on_day(0)", "1 to 31"),
+        (Repeat::monthly().on_day(40), "on_day(40)", "1 to 31"),
+        (
+            Repeat::monthly().on_the(99, Weekday::Friday),
+            "on_the(99)",
+            "1 to 53",
+        ),
+        (Repeat::weekly().every(0), "every(0)", "1 or more"),
+        (Repeat::daily().times(0), "times(0)", "1 or more"),
+    ] {
+        let event = Event::create("Payday")
+            .starts_at(at("2026-12-11T15:00:00Z"))
+            .repeat(repeat);
+        let error = Calendar::default()
+            .event(event.clone())
+            .to_ics()
+            .unwrap_err();
+        assert!(matches!(error, Error::BadRepeat { .. }), "{error:?}");
+        let message = error.to_string();
+        assert!(
+            message.contains("Payday") && message.contains(part) && message.contains(range),
+            "{message}"
+        );
+        assert_eq!(event.links().google().unwrap_err(), error);
+    }
+    let fine = Event::create("Payday")
+        .starts_at(at("2026-12-11T15:00:00Z"))
+        .repeat(
+            Repeat::monthly()
+                .on_day(-31)
+                .on_the(-1, Weekday::Friday)
+                .on_the(0, Weekday::Monday),
+        );
+    Calendar::default().event(fine).to_ics().unwrap();
+}
+
+#[test]
+fn a_far_off_end_doesnt_grow_the_time_zone_without_bound() {
+    let starts = zoned("2026-12-11T15:00:00[America/New_York]");
+    let forever = |event: Event| Calendar::default().event(event).to_ics().unwrap();
+    let observances =
+        |ics: &str| ics.matches("BEGIN:DAYLIGHT").count() + ics.matches("BEGIN:STANDARD").count();
+
+    let repeating = forever(
+        Event::create("Standup")
+            .starts_at(&starts)
+            .repeat(Repeat::daily().until(date(9999, 12, 31))),
+    );
+    let ending = forever(
+        Event::create("Sabbatical")
+            .starts_at(&starts)
+            .ends_at(zoned("9999-12-30T15:00:00[America/New_York]")),
+    );
+    let ancient = forever(
+        Event::create("Since forever")
+            .starts_at(zoned("-009999-01-03T00:00:00[America/New_York]"))
+            .repeat(Repeat::daily().until(date(9999, 12, 31))),
+    );
+    for ics in [repeating, ending, ancient] {
+        assert!(
+            observances(&ics) <= 600 && ics.len() < 64 * 1024,
+            "{} observances, {} bytes",
+            observances(&ics),
+            ics.len()
+        );
+        // The last change of each kind carries on with its yearly rule.
+        let unfolded = ics.replace("\r\n ", "");
+        assert_eq!(
+            unfolded.matches("RRULE:FREQ=YEARLY").count(),
+            2,
+            "{unfolded}"
+        );
+    }
+}
+
+#[test]
 fn events_that_cant_be_written_say_what_to_change() {
     let starts = at("2026-12-11T15:00:00Z");
     let cases = [

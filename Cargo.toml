@@ -42,3 +42,5 @@ laravel = { package = "laravel-rust", version = "=0.3.0", default-features = fal
 # A second, independent reader of what the writer writes.
 icalendar = { version = "0.17", default-features = false, features = ["parser"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+# To check what the application logs during a request.
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }

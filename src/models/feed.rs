@@ -99,8 +99,10 @@ pub(crate) fn loader<M: CalendarFeed>() -> (&'static str, Loader) {
 }
 
 async fn load<M: CalendarFeed>(key: String) -> laravel::Result<Option<Calendar>> {
-    // Integer keys read as JSON numbers, and the rest (UUIDs, ULIDs, strings) as JSON strings.
-    let key: M::Key = serde_json::from_str(&key).or_else(|_| serde_json::from_value(key.into()))?;
+    // The key as it was written (strings, UUIDs, ULIDs), else as a number. String first: a string
+    // key that reads as JSON, such as `"alice"` with its quotes, is still that row's own.
+    let key: M::Key =
+        serde_json::from_value(key.clone().into()).or_else(|_| serde_json::from_str(&key))?;
     let mut query = db::table(M::META.table).filter(M::META.key.eq(key));
     if let Some(connection) = M::META.connection {
         query = query.connection(connection);
@@ -158,13 +160,23 @@ impl Owner {
         let token = self.token().await?;
         Ok(FeedUrl::new(laravel::url::signed_route(
             crate::http::feed,
-            format!("{token}.ics"),
+            [("token", token)],
         )?))
     }
 
     async fn token(&self) -> laravel::Result<String> {
         if let Some(row) = self.rows().select(["token"]).first::<TokenRow>().await? {
-            return crypt::decrypt_string(&row.token);
+            match crypt::decrypt_string(&row.token) {
+                // Encrypted with a key the application no longer has, so its link fails its
+                // signature too: it's replaced. Without any key, the error stands.
+                Err(error) if error.downcast_ref::<crypt::DecryptError>().is_some() => {
+                    self.rows()
+                        .filter(col("token").eq(&row.token))
+                        .delete()
+                        .await?;
+                }
+                token => return token,
+            }
         }
         let token = laravel::str::random(40);
         let now = laravel::now().timestamp();

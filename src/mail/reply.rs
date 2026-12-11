@@ -25,7 +25,8 @@ use crate::{Error, Rsvp};
 pub struct Reply {
     /// The event's uid, as your invite gave it.
     pub uid: String,
-    /// The attendee's email, in lowercase.
+    /// The attendee's email, its ASCII letters in lowercase (only those, so that no other letter
+    /// folds into one, as the Kelvin sign `K` would into `k`).
     pub attendee: String,
     pub rsvp: Rsvp,
     /// The `SEQUENCE` of the invite they answered; older than your last one means they answered
@@ -70,7 +71,7 @@ impl Reply {
             .value
             .get(..7)
             .filter(|scheme| scheme.eq_ignore_ascii_case("mailto:"))
-            .map(|_| attendee.value[7..].trim().to_lowercase())
+            .map(|_| attendee.value[7..].trim().to_ascii_lowercase())
             .ok_or_else(|| not("its attendee isn't a mailto: address"))?;
         let rsvp = attendee
             .param("PARTSTAT")

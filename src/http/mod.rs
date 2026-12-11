@@ -5,17 +5,26 @@ use std::fmt;
 
 use laravel::db::{self, col};
 use laravel::http::middleware::CacheHeaders;
-use laravel::http::{IntoResponse, Response};
-use laravel::routing::{Handler, Params, Route, Router};
+use laravel::http::{IntoResponse, Query, Response};
+use laravel::routing::{Handler, Route, Router};
 use serde::Serialize;
 
-use crate::Calendar;
+use crate::calendar::{self, Calendar};
 use crate::models::feed::{self, Feeds, OwnerRow};
 
-/// A calendar answers `text/calendar; charset=utf-8`. A calendar that can't be written (an event
-/// without a start) answers the error, a 500 that names the event.
+/// A calendar answers `text/calendar; charset=utf-8`. An event that can't be written (one without
+/// a start, say) is left out with a warning in the log that names it, so one bad row doesn't take
+/// the feed from everyone who subscribed.
 impl IntoResponse for Calendar {
-    fn into_response(self) -> Response {
+    fn into_response(mut self) -> Response {
+        self.events.retain(|event| match calendar::check(event) {
+            Ok(()) => true,
+            Err(error) => {
+                // Debug-quoted: the title is anyone's text, and mustn't start a log line.
+                tracing::warn!("a feed left out an event: {:?}", error.to_string());
+                false
+            }
+        });
         match self.to_ics() {
             Ok(ics) => ics
                 .into_response()
@@ -61,13 +70,21 @@ impl CalendarRoutes for Router {
     }
 }
 
-/// `GET /calendar/feeds/{token}.ics`: a private feed, behind its signature. A token that was
+/// The private feed's token. It rides in the query string, which Laravel keeps out of its logs and
+/// traces, as it does the signature; they record the path.
+#[laravel::query]
+pub(crate) struct FeedToken {
+    token: String,
+}
+
+/// `GET /calendar/feeds/feed.ics?token=..`: a private feed, behind its signature. A token that was
 /// revoked, or whose owner is gone, is a 404. `CalendarFeed::calendar_feed_url` links to it.
-pub(crate) async fn feed(Params(token): Params<String>) -> laravel::Result<Response> {
-    let token = token.strip_suffix(".ics").unwrap_or(&token);
+pub(crate) async fn feed(
+    Query(FeedToken { token }): Query<FeedToken>,
+) -> laravel::Result<Response> {
     let owner = db::table(feed::TABLE)
         .select(["owner_type", "owner_id"])
-        .filter(col("token_hash").eq(feed::hash(token)))
+        .filter(col("token_hash").eq(feed::hash(&token)))
         .first::<OwnerRow>()
         .await?
         .ok_or_else(|| laravel::abort(404))?;
@@ -93,7 +110,7 @@ pub(crate) async fn feed(Params(token): Params<String>) -> laravel::Result<Respo
 /// assert_eq!(url.webcal(), "webcal://acme.test/calendars/team.ics");
 /// assert_eq!(url.to_string(), "https://acme.test/calendars/team.ics");
 /// ```
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, PartialEq, Eq, Serialize)]
 pub struct FeedUrl {
     https: String,
     webcal: String,
@@ -137,6 +154,18 @@ impl FeedUrl {
     #[must_use]
     pub fn webcal(&self) -> &str {
         &self.webcal
+    }
+}
+
+/// Without the query, which holds a private feed's token and signature, so that a value logged
+/// with `{:?}` doesn't hand out the feed: `FeedUrl("https://acme.test/calendar/feeds/feed.ics?…")`.
+impl fmt::Debug for FeedUrl {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let shown = match self.https.split_once('?') {
+            Some((url, _)) => format!("{url}?…"),
+            None => self.https.clone(),
+        };
+        f.debug_tuple("FeedUrl").field(&shown).finish()
     }
 }
 

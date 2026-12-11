@@ -9,7 +9,7 @@ laravel::db::migrations!(pub(crate) fn migrations = "database/migrations");
 
 /// Registers the package: its two tables (`calendar_feed_tokens`, `calendar_sequences`), the
 /// invite email's view (`calendar::invite`), and the private feed route
-/// (`/calendar/feeds/{token}.ics`) for the models you name with [`feed`](Self::feed).
+/// (`/calendar/feeds/feed.ics?token=..`) for the models you name with [`feed`](Self::feed).
 ///
 /// ```no_run
 /// use laravel::Application;
@@ -95,7 +95,7 @@ impl ServiceProvider for CalendarServiceProvider {
         // Outside the web group: calendar apps keep no session and send no CSRF token.
         app.routing().routes(|route| {
             route
-                .get("/calendar/feeds/{token}", crate::http::feed)
+                .get("/calendar/feeds/feed.ics", crate::http::feed)
                 .middleware(ValidateSignature)
                 .middleware(CacheHeaders::new().private().no_cache().etag());
         });

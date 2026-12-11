@@ -238,7 +238,7 @@ impl CalendarFeed for User {
 providers.add(CalendarServiceProvider::new().feed::<User>());
 # }
 # async fn example(user: User) -> laravel::Result<()> {
-let url = user.calendar_feed_url().await?;   // https://acme.test/calendar/feeds/{token}.ics?signature=..
+let url = user.calendar_feed_url().await?;   // https://acme.test/calendar/feeds/feed.ics?token=..&signature=..
 user.revoke_calendar_feed().await?;          // that link stops working; the next one is new
 # Ok(()) }
 ```
@@ -247,7 +247,11 @@ user.revoke_calendar_feed().await?;          // that link stops working; the nex
   until it's revoked. A changed link is a 403, a revoked one a 404.
 - The token is stored as its SHA-256, which a request is looked up by, and encrypted with
   `APP_KEY` so the user's page can show the link again: the database alone gives neither.
-- Rotating `APP_KEY` keeps the links working while the old key is in `APP_PREVIOUS_KEYS`.
+- The token rides in the query string, which Laravel Rust leaves out of its logs and traces. A
+  proxy's access log (nginx, a load balancer) still records whole URLs, as it does for any secret
+  calendar address, so keep those logs as private as the feeds.
+- Rotating `APP_KEY` keeps the links working while the old key is in `APP_PREVIOUS_KEYS`. Without
+  it the old links stop working, and `calendar_feed_url()` hands out a new one.
 - Show both links: `url.webcal()` opens Apple Calendar's and Outlook's subscribe dialog, and
   `url.https()` goes in Google Calendar's "From URL".
 
@@ -270,7 +274,7 @@ async fn rsvp(email: laravel_mailbox::InboundEmail) -> laravel::Result<()> {
     });
     for attachment in calendars {
         let Ok(reply) = Reply::parse(&String::from_utf8_lossy(&attachment.content)) else { continue };
-        let sender = email.from.as_ref().map(|from| from.email.to_lowercase());
+        let sender = email.from.as_ref().map(|from| from.email.to_ascii_lowercase());
         if sender.as_deref() != Some(reply.attendee.as_str()) {
             continue; // anyone can send an email: only take an answer from the attendee themselves
         }
@@ -281,7 +285,8 @@ async fn rsvp(email: laravel_mailbox::InboundEmail) -> laravel::Result<()> {
 }
 ```
 
-A reply never adds anyone: match it to an attendee you already have.
+A reply never adds anyone: match it to an attendee you already have. A `From` header can be
+forged too, so only trust it as far as your mail provider checked it (SPF, DKIM, DMARC).
 
 ## Tickets from laravel-ticketing
 

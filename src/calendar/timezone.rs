@@ -19,6 +19,11 @@ use super::ics::{self, Line};
 const SECOND: SignedDuration = SignedDuration::from_secs(1);
 const YEAR: SignedDuration = SignedDuration::from_hours(366 * 24);
 const WEEK: SignedDuration = SignedDuration::from_hours(7 * 24);
+/// 2100-01-01. Past the last change the IANA database predicts (Morocco's, in 2087) every zone
+/// that still changes keeps a yearly rule, which the last change of each kind carries on with. So
+/// no change is listed past it, and an event that ends in the year 9999 can't make the component
+/// megabytes long.
+const HORIZON: Timestamp = Timestamp::constant(4_102_444_800, 0);
 
 /// The `VTIMEZONE` lines for zone `name` over `from..=until`.
 pub(crate) fn lines(
@@ -28,7 +33,9 @@ pub(crate) fn lines(
     until: Timestamp,
     out: &mut Vec<String>,
 ) {
-    let end = until.max(from.saturating_add(YEAR).unwrap_or(until));
+    let end = until
+        .min(HORIZON)
+        .max(from.saturating_add(YEAR).unwrap_or(until));
     let mut changes: Vec<_> = tz
         .preceding(from.saturating_add(SECOND).unwrap_or(from))
         .take(1)
@@ -236,6 +243,27 @@ END:VTIMEZONE"
             fixed.contains("DTSTART:19700101T000000\nTZOFFSETFROM:-0500\nTZOFFSETTO:-0500"),
             "{fixed}"
         );
+    }
+
+    #[test]
+    fn past_the_horizon_every_change_comes_back_a_year_later() {
+        // Changes that drift, such as Morocco's around Ramadan until 2087, would need listing.
+        let until = HORIZON.saturating_add(YEAR * 30).unwrap();
+        for name in laravel::time::tz::db().available() {
+            let tz = TimeZone::get(name.as_str()).unwrap();
+            let changes: Vec<_> = tz
+                .following(HORIZON)
+                .take_while(|change| change.timestamp() < until)
+                .collect();
+            for pair in changes.windows(3) {
+                let gap = pair[2].timestamp().duration_since(pair[0].timestamp());
+                assert!(
+                    gap >= YEAR - WEEK - SignedDuration::from_hours(24) && gap <= YEAR + WEEK,
+                    "{name} changes at {} off a yearly rule: move HORIZON past it",
+                    pair[2].timestamp()
+                );
+            }
+        }
     }
 
     #[test]

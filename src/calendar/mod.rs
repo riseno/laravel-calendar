@@ -221,7 +221,9 @@ pub(crate) fn uid_of(event: &Event) -> String {
     })
 }
 
-fn event_lines(event: &Event, itip: Option<&Itip>) -> Result<Vec<String>, Error> {
+/// Whether the event can be written: a start, an end of the same kind after it, and a repeat
+/// with numbers calendars can read.
+pub(crate) fn check(event: &Event) -> Result<(), Error> {
     let title = || event.title.clone();
     let starts = event
         .starts
@@ -235,6 +237,47 @@ fn event_lines(event: &Event, itip: Option<&Itip>) -> Result<Vec<String>, Error>
             return Err(Error::EndsBeforeStart { event: title() });
         }
     }
+    let Some(repeat) = &event.repeat else {
+        return Ok(());
+    };
+    let bad = |part, value: i64, range| Error::BadRepeat {
+        event: title(),
+        part,
+        value,
+        range,
+    };
+    if repeat.interval == 0 {
+        return Err(bad("every", 0, "1 or more"));
+    }
+    if let Some(RepeatEnd::Times(0)) = repeat.end {
+        return Err(bad("times", 0, "1 or more"));
+    }
+    if let Some(month) = repeat.month.filter(|month| !(1..=12).contains(month)) {
+        return Err(bad("in_month", month.into(), "a month from 1 to 12"));
+    }
+    if let Some(day) = repeat
+        .month_day
+        .filter(|day| !(1..=31).contains(&day.unsigned_abs()))
+    {
+        return Err(bad(
+            "on_day",
+            day.into(),
+            "a day from 1 to 31, or -1 to -31 from the end",
+        ));
+    }
+    if let Some((nth, _)) = repeat.days.iter().find(|(nth, _)| nth.unsigned_abs() > 53) {
+        return Err(bad(
+            "on_the",
+            (*nth).into(),
+            "a number from 1 to 53, or -1 to -53 from the end",
+        ));
+    }
+    Ok(())
+}
+
+fn event_lines(event: &Event, itip: Option<&Itip>) -> Result<Vec<String>, Error> {
+    check(event)?;
+    let starts = event.starts.as_ref().expect("checked");
 
     let mut lines = vec![
         "BEGIN:VEVENT".to_owned(),

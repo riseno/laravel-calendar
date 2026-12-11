@@ -196,3 +196,5 @@ step ("The event `Launch` has no start: call .starts_at(..)").
 - Seat lines read `Reserved: Stalls, row A, seat 12 (ticket 7)`, as laravel-ticketing's seat
   labels already say "Stalls, row A, seat 12".
 - The RRULE parts are written in RFC 5545's examples' order (`BYMONTH`, `BYDAY`, `BYMONTHDAY`).
+- After the security review, the private feed's token moved from the path to the query string
+  (`/calendar/feeds/feed.ics?token=..&signature=..`), since Laravel Rust logs and traces paths.

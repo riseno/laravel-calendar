@@ -3,6 +3,10 @@
 
 use crate::Error;
 
+/// How deep components may nest. Calendars go three deep (`VCALENDAR`, `VEVENT`, `VALARM`); a
+/// limit keeps hostile text, such as a reply nested a million deep, from overflowing the stack.
+const MAX_DEPTH: usize = 16;
+
 /// A component of iCalendar text, such as `VCALENDAR`, `VEVENT` or `VALARM`, with its properties
 /// and the components inside it.
 ///
@@ -106,8 +110,8 @@ impl Property {
 ///
 /// # Errors
 ///
-/// Fails when the text doesn't start with `BEGIN`, a component isn't closed, or a line has no
-/// `:`; the message gives the line.
+/// Fails when the text doesn't start with `BEGIN`, a component isn't closed or is nested more
+/// than 16 deep, or a line has no `:`; the message gives the line.
 pub fn parse(text: &str) -> Result<Component, Error> {
     let unfolded = text
         .replace("\r\n ", "")
@@ -122,13 +126,18 @@ pub fn parse(text: &str) -> Result<Component, Error> {
         .filter(|(_, line)| !line.trim().is_empty())
     {
         let fail = |reason: &str| Error::Parse {
-            reason: format!("line {} ({line:?}) {reason}", number + 1),
+            reason: format!("line {} (\"{}\") {reason}", number + 1, short(line)),
         };
         if done.is_some() {
             return Err(fail("comes after the calendar ended"));
         }
         let property = property(line).ok_or_else(|| fail("isn't a property: it has no `:`"))?;
         if property.name == "BEGIN" {
+            if stack.len() == MAX_DEPTH {
+                return Err(fail(&format!(
+                    "opens a component nested more than {MAX_DEPTH} deep"
+                )));
+            }
             stack.push(Component {
                 name: property.value.to_ascii_uppercase(),
                 ..Component::default()
@@ -142,7 +151,8 @@ pub fn parse(text: &str) -> Result<Component, Error> {
             if !current.name.eq_ignore_ascii_case(&property.value) {
                 return Err(fail(&format!(
                     "ends {} inside {}",
-                    property.value, current.name
+                    short(&property.value),
+                    short(&current.name)
                 )));
             }
             let finished = stack.pop().expect("a component is open");
@@ -156,10 +166,18 @@ pub fn parse(text: &str) -> Result<Component, Error> {
     }
     done.ok_or_else(|| Error::Parse {
         reason: match stack.last() {
-            Some(open) => format!("{} isn't closed with END:{}", open.name, open.name),
+            Some(open) => format!("{0} isn't closed with END:{0}", short(&open.name)),
             None => "it's empty".to_owned(),
         },
     })
+}
+
+/// `text` as an error quotes it: its first 40 characters, escaped, so that hostile text can't
+/// make the message huge or break a log line.
+fn short(text: &str) -> String {
+    let start: String = text.chars().take(40).collect();
+    let more = if start.len() < text.len() { "…" } else { "" };
+    format!("{}{more}", start.escape_debug())
 }
 
 /// `NAME *(";" param) ":" value`, with quoted parameter values that may hold `;`, `:` and `,`.
@@ -246,6 +264,31 @@ mod tests {
         ] {
             let error = parse(text).unwrap_err().to_string();
             assert!(error.contains(says), "{text:?}: {error}");
+        }
+    }
+
+    #[test]
+    fn components_nested_without_end_are_refused_before_they_overflow_the_stack() {
+        let depth = 200_000;
+        let text = format!(
+            "BEGIN:VCALENDAR\r\n{}{}END:VCALENDAR\r\n",
+            "BEGIN:X\r\n".repeat(depth),
+            "END:X\r\n".repeat(depth)
+        );
+        let error = parse(&text).unwrap_err().to_string();
+        assert!(error.contains("nested"), "{error}");
+    }
+
+    #[test]
+    fn an_error_quotes_only_the_start_of_long_text() {
+        let long = "x".repeat(100_000);
+        for text in [
+            format!("BEGIN:VCALENDAR\r\n{long}\r\nEND:VCALENDAR\r\n"),
+            format!("BEGIN:VCALENDAR\r\nEND:{long}\r\n"),
+            format!("BEGIN:{long}\r\n"),
+        ] {
+            let error = parse(&text).unwrap_err().to_string();
+            assert!(error.len() < 300, "{} bytes", error.len());
         }
     }
 }

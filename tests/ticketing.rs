@@ -252,3 +252,50 @@ async fn a_buyers_feed_lists_their_upcoming_events() {
         })
         .await;
 }
+
+#[laravel::test]
+async fn a_holder_sees_only_their_own_tickets_and_a_cancelled_order_reaches_each_holder() {
+    let cluster = cluster(1).await;
+    cluster
+        .on(0, async || {
+            let fake = mail::fake();
+            let (concert, ga) = concert(tomorrow()).await;
+            let (ann, bo, cy) = (user("Ann").await, user("Bo").await, user("Cy").await);
+            let anns = sell(&ga, &ann, 2).await;
+            sell(&ga, &bo, 3).await;
+            Outbox::publish().await.unwrap();
+
+            // Each holder's invite and feed name them alone, with their own tickets.
+            for (holder, other, count) in [
+                (&ann, "bo@example.com", "2 tickets:"),
+                (&bo, "ann@example.com", "3 tickets:"),
+            ] {
+                let invite = ticketing::invite(holder, &concert).await.unwrap().unwrap();
+                assert_eq!(invite.attendees(), [holder.email.as_str()]);
+                let feed = ticketing::upcoming(holder).await.unwrap().to_ics().unwrap();
+                for ics in [invite.ics(), feed.as_str()] {
+                    assert!(!ics.contains(other), "{ics}");
+                    let calendar = laravel_calendar::parse(ics).unwrap();
+                    let description = calendar.events()[0].get("DESCRIPTION").unwrap();
+                    assert!(description.starts_with(count), "{description}");
+                }
+            }
+
+            // Ann gives Cy a ticket, then her order is cancelled: Cy's entry goes with hers, and
+            // Bo's stays.
+            anns[0].transfer_to(&cy).await.unwrap();
+            Outbox::publish().await.unwrap();
+            fake.assert_invited("cy@example.com", |invite| {
+                invite.attendees() == ["cy@example.com"]
+            });
+            let order = laravel_ticketing::Order::find_or_fail(anns[0].order_id)
+                .await
+                .unwrap();
+            order.cancel().await.unwrap();
+            Outbox::publish().await.unwrap();
+            fake.assert_cancelled("ann@example.com", |_| true)
+                .assert_cancelled("cy@example.com", |_| true)
+                .assert_not_cancelled("bo@example.com");
+        })
+        .await;
+}

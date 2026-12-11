@@ -29,7 +29,7 @@ sends, and how to check it in real calendar apps.
 | `.refresh_interval(span)` | `REFRESH-INTERVAL;VALUE=DURATION` and `X-PUBLISHED-TTL`, such as `1.hour()` |
 | `.event(event)`, `.events(iter)` | Adds events |
 | `.to_ics() -> Result<String, Error>` | The text: CRLF, folded at 75 octets, a `VTIMEZONE` per zone used |
-| `impl IntoResponse` | `text/calendar; charset=utf-8`; an error response naming the event when it can't be written |
+| `impl IntoResponse` | `text/calendar; charset=utf-8`; an event that can't be written is left out, with a warning in the log that names it |
 
 ## Event
 
@@ -40,7 +40,7 @@ sends, and how to check it in real calendar apps.
 | `.starts_at(at)`, `.ends_at(at)` | `DTSTART`, `DTEND`; see [times](#times-repeats-attendees) |
 | `.location(text)` | `LOCATION` |
 | `.description(text)` | `DESCRIPTION` |
-| `.url(url)` | `URL` |
+| `.url(url)` | `URL`, for an `http://` or `https://` link only |
 | `.organizer(address)` | `ORGANIZER;CN=..:mailto:..`; invites default to `MAIL_FROM_ADDRESS`/`MAIL_FROM_NAME` |
 | `.attendee(attendee)` | `ATTENDEE;CUTYPE=INDIVIDUAL;ROLE=..;PARTSTAT=..[;RSVP=TRUE][;CN=..]:mailto:..` |
 | `.alarm_before(span)` | `VALARM` with `ACTION:DISPLAY`, `TRIGGER:-PT15M` |
@@ -96,13 +96,15 @@ Each returns `Result<String, Error>`, failing as `to_ics` would. Values are perc
 | --- | --- |
 | `route.calendar(uri, handler)` (`CalendarRoutes` on `Router`) | `GET`/`HEAD` with `CacheHeaders::new().no_cache().etag()`: an ETag of the body, `304` when it matches |
 | `trait CalendarFeed: Model` | `async fn calendar_feed(&self) -> Result<Calendar>`, called on each request |
-| `.calendar_feed_url() -> Result<FeedUrl>` | The row's signed link, made on first use, the same afterwards |
+| `.calendar_feed_url() -> Result<FeedUrl>` | The row's signed link, made on first use, the same afterwards; a new one when `APP_KEY` and `APP_PREVIOUS_KEYS` no longer open the old |
 | `.revoke_calendar_feed()` | Deletes the row's token: its links answer 404 |
 | `CalendarServiceProvider::new().feed::<M>()` | Serves `M`'s feeds; without it `calendar_feed_url` is `Error::FeedNotRegistered` |
-| `FeedUrl::new(url)`, `.https()`, `.webcal()`, `Display` | A feed's two links; serializes as `{"https", "webcal"}` |
+| `FeedUrl::new(url)`, `.https()`, `.webcal()`, `Display` | A feed's two links; serializes as `{"https", "webcal"}`; `Debug` leaves out the query |
 
-The private route is `GET /calendar/feeds/{token}.ics?signature=..`, outside the `web` group (no
-session, no CSRF), with `ValidateSignature` (403) and `CacheHeaders::new().private().no_cache().etag()`.
+The private route is `GET /calendar/feeds/feed.ics?token=..&signature=..`, outside the `web` group
+(no session, no CSRF), with `ValidateSignature` (403) and
+`CacheHeaders::new().private().no_cache().etag()`. The token is in the query string because Laravel
+Rust logs and traces each request's path, and not its query.
 A token that's unknown, revoked or whose owner is gone is a 404. Calendar apps don't add query
 parameters, so the route ignores none; `APP_SIGNED_URL_IGNORE` still applies.
 
@@ -195,6 +197,7 @@ inside `laravel::Error` (`error.downcast_ref::<Error>()`).
 | `NoStart { event }` | The event `Launch` has no start: give it one with .starts_at(..). |
 | `EndsBeforeStart { event }` | The event `Launch` ends before it starts: give .ends_at(..) a time after .starts_at(..). |
 | `MixedTimes { event }` | ..starts and ends with different kinds of time: give .starts_at(..) and .ends_at(..) two dates for an all-day event, or two times. |
+| `BadRepeat { event, part, value, range }` | ..repeats with .on_day(40), which no calendar can read: give it a day from 1 to 31, or -1 to -31 from the end. |
 | `NoUid { event }` | ..has no uid, which an invite needs so that its updates and cancellation find it: give it one that never changes, such as .uid("booking-42@acme.test"). |
 | `NoAttendees { event }` | ..has no attendees, so its invite would go to nobody: add them with .attendee(..). |
 | `FeedNotRegistered { model }` | `User` isn't a calendar feed of this application: register it with CalendarServiceProvider::new().feed::<User>(). |

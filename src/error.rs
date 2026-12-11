@@ -32,6 +32,17 @@ pub enum Error {
     )]
     MixedTimes { event: String },
 
+    /// The event repeats on a number that no calendar can read, such as `.on_day(40)`.
+    #[error(
+        "The event `{event}` repeats with .{part}({value}), which no calendar can read: give it {range}."
+    )]
+    BadRepeat {
+        event: String,
+        part: &'static str,
+        value: i64,
+        range: &'static str,
+    },
+
     /// An invite's event has no UID, which updates and cancellations need.
     #[error(
         "The event `{event}` has no uid, which an invite needs so that its updates and cancellation find it: give it one that never changes, such as .uid(\"booking-42@acme.test\")."

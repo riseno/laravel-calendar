@@ -3,10 +3,16 @@
 
 mod common;
 
-use common::{Booking, Unregistered, cluster, path_of, user_with_bookings};
+use common::{Booking, Team, Unregistered, cluster, path_of, user_with_bookings};
 use laravel::db::{self, col};
 use laravel::testing::prelude::*;
-use laravel_calendar::{CalendarFeed, Error};
+use laravel_calendar::{CalendarFeed, Error, FeedUrl};
+
+/// The token in a private feed's link.
+fn token_of(url: &FeedUrl) -> String {
+    let (_, query) = url.https().split_once("?token=").expect("a token");
+    query.split('&').next().unwrap().to_owned()
+}
 
 #[laravel::test]
 async fn a_public_feed_is_a_calendar_with_an_etag_and_a_304_when_nothing_changed() {
@@ -61,6 +67,40 @@ async fn a_public_feed_is_a_calendar_with_an_etag_and_a_304_when_nothing_changed
 }
 
 #[laravel::test]
+async fn a_feed_leaves_out_an_event_it_cant_write_and_serves_the_rest() {
+    let cluster = cluster(1).await;
+    cluster
+        .on(0, async || {
+            user_with_bookings("Ann", "ann@example.com", &["Launch"])
+                .await
+                .unwrap();
+            let starts: laravel::time::Timestamp = "2026-12-15T10:00:00Z".parse().unwrap();
+            Booking::create()
+                .user_id(1)
+                .title("Backwards\nERROR forged line")
+                .starts_at(starts)
+                .ends_at(starts - laravel::time::SignedDuration::from_hours(1))
+                .await
+                .unwrap();
+        })
+        .await;
+
+    let (response, logged) = logged(cluster.app().get("/calendars/team.ics")).await;
+    response.assert_ok();
+    let calendar = laravel_calendar::parse(&response.text()).unwrap();
+    let titles: Vec<_> = calendar
+        .events()
+        .iter()
+        .map(|event| event.get("SUMMARY").unwrap().to_owned())
+        .collect();
+    assert_eq!(titles, ["Launch"]);
+    assert!(
+        logged.contains("WARN") && logged.contains("Backwards\\nERROR forged line"),
+        "a warning names it, on one line: {logged}"
+    );
+}
+
+#[laravel::test]
 async fn a_private_feed_shows_its_owners_events_as_the_database_has_them() {
     let cluster = cluster(1).await;
     let (ann, url) = cluster
@@ -79,7 +119,8 @@ async fn a_private_feed_shows_its_owners_events_as_the_database_has_them() {
         url.https().starts_with("http://localhost/calendar/feeds/"),
         "{url}"
     );
-    assert!(url.https().contains(".ics?signature="), "{url}");
+    assert!(url.https().contains("/feed.ics?token="), "{url}");
+    assert!(url.https().contains("&signature="), "{url}");
     assert!(
         url.webcal()
             .starts_with("webcal://localhost/calendar/feeds/"),
@@ -147,15 +188,7 @@ async fn the_token_is_stored_hashed_and_encrypted_never_as_it_is() {
             )
         })
         .await;
-    let token = url
-        .https()
-        .split("/feeds/")
-        .nth(1)
-        .unwrap()
-        .split(".ics")
-        .next()
-        .unwrap()
-        .to_owned();
+    let token = token_of(&url);
     assert_eq!(token.len(), 40);
     let [(owner_type, owner_id, token_hash, stored)] = rows.as_slice() else {
         panic!("one row: {rows:?}")
@@ -167,6 +200,11 @@ async fn the_token_is_stored_hashed_and_encrypted_never_as_it_is() {
         "the token isn't stored as it is"
     );
     assert!(!url.https().contains(token_hash.as_str()));
+    let debug = format!("{url:?}");
+    assert!(
+        !debug.contains(&token),
+        "Debug, as logs show it, leaves out the token: {debug}"
+    );
 }
 
 #[laravel::test]
@@ -182,11 +220,11 @@ async fn a_changed_or_revoked_link_shows_nothing() {
         })
         .await;
     let path = path_of(url.https());
-    let (before_query, signature) = path.split_once("?signature=").unwrap();
+    let (before_query, signature) = path.split_once("&signature=").unwrap();
 
     // Another token, the same signature: the signature no longer matches.
     let other_token = format!(
-        "/calendar/feeds/{}.ics?signature={signature}",
+        "/calendar/feeds/feed.ics?token={}&signature={signature}",
         "a".repeat(40)
     );
     cluster.app().get(other_token).await.assert_status(403);
@@ -198,7 +236,7 @@ async fn a_changed_or_revoked_link_shows_nothing() {
     );
     cluster
         .app()
-        .get(format!("{before_query}?signature={flipped}"))
+        .get(format!("{before_query}&signature={flipped}"))
         .await
         .assert_status(403);
 
@@ -294,6 +332,94 @@ async fn links_survive_a_new_app_key_while_the_old_one_is_a_previous_key() {
 
     let forgotten = cluster.instance(|builder| builder.with_env("APP_KEY", common::app_key(2)));
     forgotten.get(path_of(url.https())).await.assert_status(403);
+    // Without the old key the old link is dead, and the owner gets a new one instead of an error.
+    let replaced = forgotten
+        .scope(async || ann.calendar_feed_url().await.unwrap())
+        .await;
+    assert_ne!(replaced, url);
+    forgotten.get(path_of(replaced.https())).await.assert_ok();
+}
+
+#[laravel::test]
+async fn a_string_key_is_its_own_rows_feed_even_when_it_reads_as_json_or_differs_in_case() {
+    let cluster = cluster(1).await;
+    let (alice, others) = cluster
+        .on(0, async || {
+            let alice = Team::create()
+                .handle("alice")
+                .name("Alice's calendar")
+                .await
+                .unwrap();
+            let alice = alice.calendar_feed_url().await.unwrap();
+            let mut others = Vec::new();
+            for handle in ["\"alice\"", "Alice"] {
+                let name = format!("{handle}'s calendar");
+                let team = Team::create().handle(handle).name(&name).await.unwrap();
+                others.push((name, team.calendar_feed_url().await.unwrap()));
+            }
+            (alice, others)
+        })
+        .await;
+    for (name, url) in others {
+        assert_ne!(url, alice, "{name}");
+        let calendar =
+            laravel_calendar::parse(&cluster.app().get(path_of(url.https())).await.text()).unwrap();
+        assert_eq!(calendar.get("X-WR-CALNAME"), Some(name.as_str()));
+    }
+}
+
+/// Log lines, as a writer for the subscriber.
+#[derive(Clone, Default)]
+struct Log(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Log {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// What `request` returns, and every span and line the application logs while it runs.
+async fn logged<T>(request: impl std::future::IntoFuture<Output = T>) -> (T, String) {
+    let log = Log::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .with_span_events(tracing_subscriber::fmt::format::FmtSpan::NEW)
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    let guard = tracing::subscriber::set_default(subscriber);
+    let response = request.await;
+    drop(guard);
+    let logged = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    (response, logged)
+}
+
+#[laravel::test]
+async fn the_feeds_token_stays_out_of_the_log() {
+    let cluster = cluster(1).await;
+    let url = cluster
+        .on(0, async || {
+            let ann = user_with_bookings("Ann", "ann@example.com", &["Launch"])
+                .await
+                .unwrap();
+            ann.calendar_feed_url().await.unwrap()
+        })
+        .await;
+    let token = token_of(&url);
+
+    let (response, logged) = logged(cluster.app().get(path_of(url.https()))).await;
+    response.assert_ok();
+    assert!(
+        logged.contains("/calendar/feeds/"),
+        "the request is logged: {logged}"
+    );
+    assert!(!logged.contains(&token), "{logged}");
 }
 
 #[laravel::test]

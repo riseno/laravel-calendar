@@ -208,14 +208,21 @@ impl Event {
         self
     }
 
-    /// A page about the event (`URL`), such as the booking's.
+    /// A page about the event (`URL`), such as the booking's. Only an `http://` or `https://` link
+    /// is kept, as calendars and the invite email make it clickable: anything else, such as a
+    /// `javascript:` URL, is left out.
     ///
     /// ```
     /// let event = laravel_calendar::Event::create("Launch").url("https://acme.test/launch");
     /// ```
     #[must_use]
     pub fn url(mut self, url: impl Into<String>) -> Self {
-        self.url = Some(url.into());
+        let url = url.into();
+        let web = ["http://", "https://"].iter().any(|scheme| {
+            url.get(..scheme.len())
+                .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
+        });
+        self.url = web.then_some(url);
         self
     }
 

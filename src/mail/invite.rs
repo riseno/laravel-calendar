@@ -232,7 +232,13 @@ impl Mailable for Invite {
             .event
             .attendees
             .iter()
-            .map(|attendee| attendee.address.clone())
+            .map(|attendee| {
+                let address = Address::new(attendee.address.email());
+                match attendee.address.name() {
+                    Some(name) => address.with_name(one_line(name)),
+                    None => address,
+                }
+            })
             .collect();
         let event = &self.event;
         let view = view(
@@ -250,14 +256,25 @@ impl Mailable for Invite {
         );
         Ok(Message::new()
             .to(to)
-            .subject(
-                self.subject
+            .subject(one_line(
+                &self
+                    .subject
                     .clone()
                     .unwrap_or_else(|| self.default_subject()),
-            )
+            ))
             .view(view)
             .attach(self.attachment()))
     }
+}
+
+/// `text` on one line, as a header needs it: each run of line breaks and other control characters
+/// becomes a space, since the mailer refuses a header with them and one title or name from anyone
+/// would stop the whole email.
+fn one_line(text: &str) -> String {
+    text.split(char::is_control)
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 #[derive(Clone, Copy)]

@@ -79,6 +79,20 @@ impl CalendarFeed for User {
 #[cfg(feature = "ticketing")]
 impl laravel_ticketing::HasTickets for User {}
 
+/// A model keyed by a string its users choose, such as a handle.
+#[model]
+pub struct Team {
+    #[key]
+    pub handle: String,
+    pub name: String,
+}
+
+impl CalendarFeed for Team {
+    async fn calendar_feed(&self) -> laravel::Result<Calendar> {
+        Ok(Calendar::create(&self.name))
+    }
+}
+
 /// A model that has a feed but isn't registered as one.
 #[model(table = "users")]
 pub struct Unregistered {
@@ -218,7 +232,7 @@ pub fn configure_on(url: &str) -> ApplicationBuilder {
         .with_providers(|providers| {
             #[cfg(feature = "ticketing")]
             providers.add(laravel_ticketing::TicketingServiceProvider::new());
-            let calendar = CalendarServiceProvider::new().feed::<User>();
+            let calendar = CalendarServiceProvider::new().feed::<User>().feed::<Team>();
             #[cfg(feature = "ticketing")]
             let calendar = calendar.ticketing::<User>();
             providers.add(calendar);
