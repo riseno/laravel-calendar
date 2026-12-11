@@ -10,7 +10,6 @@ repository = "https://github.com/riseno/laravel-calendar"
 homepage = "https://packages.atomesh.io/packages/laravel-calendar"
 keywords = ["laravel", "calendar", "icalendar", "ics", "invites"]
 categories = ["web-programming", "date-and-time", "email"]
-publish = false
 exclude = [".env", "*.sqlite*"]
 
 [package.metadata.docs.rs]

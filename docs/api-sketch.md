@@ -1,7 +1,15 @@
 # laravel-calendar: API sketch
 
-Written before the code, to settle names and shapes. The README shows the shipped API; this file
-keeps the reasoning.
+Written before the code, to settle names and shapes, and kept as the design the crate grew from.
+The README and `docs/api.md` show the shipped API; where they differ from this file, they are
+right. What the security review and the dogfood test changed is listed at the end, and the
+examples below read as they did then; the ones that moved:
+
+- A private feed's link is `/calendar/feeds/feed.ics?token=..&signature=..`, not
+  `/calendar/feeds/{token}.ics?signature=..`.
+- `ticketing::upcoming(&user)` returns the entries (`Vec<Event>`), not a `Calendar`; wrap them
+  in `Calendar::create(..)` in `calendar_feed`.
+- An invite needs a uid; `Event::uid_for(&model)` makes one.
 
 ## What people do with it, in order of how often
 

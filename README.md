@@ -64,8 +64,8 @@ Every type, method, table and message is in the [reference](docs/api.md).
 
 ```toml
 [dependencies]
-laravel-calendar = { git = "https://github.com/riseno/laravel-calendar" }
-# laravel-calendar = { git = "...", features = ["ticketing"] }   # with laravel-ticketing 0.2
+laravel-calendar = "0.1"
+# laravel-calendar = { version = "0.1", features = ["ticketing"] }   # with laravel-ticketing 0.2
 ```
 
 ```rust,no_run
