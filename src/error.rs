@@ -1,0 +1,62 @@
+use laravel::errors::Status;
+
+/// Why a calendar, an invite or a feed couldn't be made. Each message names the event or the
+/// model, and what to do next.
+///
+/// Returned from a handler with `?`, text that isn't iCalendar answers `422` and the rest `500`.
+///
+/// ```
+/// use laravel_calendar::{Calendar, Error, Event};
+///
+/// let error = Calendar::create("Team").event(Event::create("Launch")).to_ics().unwrap_err();
+///
+/// assert_eq!(error, Error::NoStart { event: "Launch".into() });
+/// assert!(error.to_string().contains(".starts_at(..)"));
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Status)]
+#[non_exhaustive]
+pub enum Error {
+    /// The event has no start.
+    #[error("The event `{event}` has no start: give it one with .starts_at(..).")]
+    NoStart { event: String },
+
+    /// The event ends before it starts.
+    #[error(
+        "The event `{event}` ends before it starts: give .ends_at(..) a time after .starts_at(..)."
+    )]
+    EndsBeforeStart { event: String },
+
+    /// The event starts on a date and ends at a time, or the other way round.
+    #[error(
+        "The event `{event}` starts and ends with different kinds of time: give .starts_at(..) and .ends_at(..) two dates for an all-day event, or two times."
+    )]
+    MixedTimes { event: String },
+
+    /// An invite's event has no UID, which updates and cancellations need.
+    #[error(
+        "The event `{event}` has no uid, which an invite needs so that its updates and cancellation find it: give it one that never changes, such as .uid(\"booking-42@acme.test\")."
+    )]
+    NoUid { event: String },
+
+    /// An invite's event has nobody to go to.
+    #[error(
+        "The event `{event}` has no attendees, so its invite would go to nobody: add them with .attendee(..)."
+    )]
+    NoAttendees { event: String },
+
+    /// A model's feed was asked for, but the model isn't registered as a feed.
+    #[error(
+        "`{model}` isn't a calendar feed of this application: register it with CalendarServiceProvider::new().feed::<{model}>()."
+    )]
+    FeedNotRegistered { model: String },
+
+    /// The text isn't iCalendar.
+    #[error("That isn't iCalendar text: {reason}.")]
+    #[status(422)]
+    Parse { reason: String },
+
+    /// The calendar is iCalendar, but not a reply to an invite.
+    #[error("That calendar isn't a reply to an invite: {reason}.")]
+    #[status(422)]
+    NotAReply { reason: String },
+}

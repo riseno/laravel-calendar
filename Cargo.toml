@@ -1,0 +1,44 @@
+[package]
+name = "laravel-calendar"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+description = "Calendars for Laravel Rust: iCalendar feeds people subscribe to, private signed feed links, email invites with updates and cancellations that Gmail and Outlook can accept, and add-to-calendar links for Google, Outlook, Microsoft 365, Yahoo and .ics."
+license = "MIT"
+readme = "README.md"
+repository = "https://github.com/riseno/laravel-calendar"
+homepage = "https://packages.atomesh.io/packages/laravel-calendar"
+keywords = ["laravel", "calendar", "icalendar", "ics", "invites"]
+categories = ["web-programming", "date-and-time", "email"]
+publish = false
+exclude = [".env", "*.sqlite*"]
+
+[package.metadata.docs.rs]
+# Models need a database driver to build.
+features = ["ticketing", "laravel/database-sqlite"]
+
+[features]
+default = []
+# Calendar entries, invites, feeds, updates and cancellations for laravel-ticketing's events and
+# tickets.
+ticketing = ["dep:laravel-ticketing"]
+
+[dependencies]
+laravel = { package = "laravel-rust", version = "=0.3.0", default-features = false, features = ["database"] }
+laravel-ticketing = { version = "0.1.1", default-features = false, optional = true }
+# The rest are already in laravel-rust's dependency tree: `sha2` and `hex` for feed tokens, UIDs
+# and sequence fingerprints, `base64` and `percent-encoding` for links.
+base64 = "0.23"
+hex = "0.4"
+percent-encoding = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+thiserror = "2"
+tracing = "0.1"
+
+[dev-dependencies]
+laravel = { package = "laravel-rust", version = "=0.3.0", default-features = false, features = ["database-sqlite", "minijinja"] }
+# A second, independent reader of what the writer writes.
+icalendar = { version = "0.17", default-features = false, features = ["parser"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

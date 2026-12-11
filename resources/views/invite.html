@@ -1,0 +1,36 @@
+{% extends "laravel::mail.message" %}
+{% import "laravel::mail.components" as mail %}
+
+{% block content %}
+    {% if cancelled %}
+        <h1>Cancelled: {{ title }}</h1>
+        <p>This event was cancelled, and your calendar app can remove it.</p>
+    {% elif updated %}
+        <h1>Updated: {{ title }}</h1>
+        <p>This event changed, and your calendar app can update it.</p>
+    {% else %}
+        <h1>{{ title }}</h1>
+        {% if organizer %}<p>{{ organizer }} invited you.</p>{% endif %}
+    {% endif %}
+
+    {% call mail.panel() %}
+        <strong>When</strong><br>
+        {{ when }}
+        {% if location %}
+            <br><br><strong>Where</strong><br>
+            {{ location }}
+        {% endif %}
+    {% endcall %}
+
+    {% if description %}<p style="white-space: pre-line">{{ description }}</p>{% endif %}
+
+    {% if url %}{{ mail.button("Details", url) }}{% endif %}
+{% endblock %}
+
+{% block subcopy %}
+    {% if not cancelled %}
+        {% call mail.subcopy() %}
+            Answer in your calendar app, or open the attached invite.ics to add it to any calendar.
+        {% endcall %}
+    {% endif %}
+{% endblock %}
