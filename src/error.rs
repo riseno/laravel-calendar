@@ -3,7 +3,9 @@ use laravel::errors::Status;
 /// Why a calendar, an invite or a feed couldn't be made. Each message names the event or the
 /// model, and what to do next.
 ///
-/// Returned from a handler with `?`, text that isn't iCalendar answers `422` and the rest `500`.
+/// Returned from a handler with `?`, an event whose own data no calendar can read (it ends before
+/// it starts, mixes a date and a time, or has a repeat or URL calendars refuse) answers `422`, as
+/// does text that isn't iCalendar; the rest answer `500`.
 ///
 /// ```
 /// use laravel_calendar::{Calendar, Error, Event};
@@ -24,24 +26,34 @@ pub enum Error {
     #[error(
         "The event `{event}` ends before it starts: give .ends_at(..) a time after .starts_at(..)."
     )]
+    #[status(422)]
     EndsBeforeStart { event: String },
 
     /// The event starts on a date and ends at a time, or the other way round.
     #[error(
         "The event `{event}` starts and ends with different kinds of time: give .starts_at(..) and .ends_at(..) two dates for an all-day event, or two times."
     )]
+    #[status(422)]
     MixedTimes { event: String },
 
     /// The event repeats on a number that no calendar can read, such as `.on_day(40)`.
     #[error(
         "The event `{event}` repeats with .{part}({value}), which no calendar can read: give it {range}."
     )]
+    #[status(422)]
     BadRepeat {
         event: String,
         part: &'static str,
         value: i64,
         range: &'static str,
     },
+
+    /// The event's URL isn't a web page, such as a `javascript:` URL.
+    #[error(
+        "The event `{event}` has a URL that isn't a web page: give .url(..) an http:// or https:// link."
+    )]
+    #[status(422)]
+    BadUrl { event: String, url: String },
 
     /// An invite's event has no UID, which updates and cancellations need.
     #[error(

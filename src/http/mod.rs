@@ -4,25 +4,33 @@
 use std::fmt;
 
 use laravel::db::{self, col};
-use laravel::http::middleware::CacheHeaders;
+use laravel::http::middleware::{CacheHeaders, PreventRequestForgery};
 use laravel::http::{IntoResponse, Query, Response};
 use laravel::routing::{Handler, Route, Router};
+use laravel::session::StartSession;
 use serde::Serialize;
 
+use crate::Error;
 use crate::calendar::{self, Calendar};
 use crate::models::feed::{self, Feeds, OwnerRow};
 
 /// A calendar answers `text/calendar; charset=utf-8`. An event that can't be written (one without
 /// a start, say) is left out with a warning in the log that names it, so one bad row doesn't take
-/// the feed from everyone who subscribed.
+/// the feed from everyone who subscribed; one whose URL isn't a web page loses only its URL.
 impl IntoResponse for Calendar {
     fn into_response(mut self) -> Response {
-        self.events.retain(|event| match calendar::check(event) {
-            Ok(()) => true,
-            Err(error) => {
-                // Debug-quoted: the title is anyone's text, and mustn't start a log line.
-                tracing::warn!("a feed left out an event: {:?}", error.to_string());
-                false
+        // Debug-quoted: the title is anyone's text, and mustn't start a log line.
+        self.events.retain_mut(|event| {
+            if let Err(error @ Error::BadUrl { .. }) = calendar::check(event) {
+                tracing::warn!("a feed left out an event's URL: {:?}", error.to_string());
+                event.url = None;
+            }
+            match calendar::check(event) {
+                Ok(()) => true,
+                Err(error) => {
+                    tracing::warn!("a feed left out an event: {:?}", error.to_string());
+                    false
+                }
             }
         });
         match self.to_ics() {
@@ -52,7 +60,8 @@ impl IntoResponse for Calendar {
 pub trait CalendarRoutes {
     /// Serves the calendar the handler returns at `uri`, for `GET` and `HEAD`: `text/calendar`,
     /// an ETag of its contents, and `304 Not Modified` for a calendar app that already has them.
-    /// Link to it with [`FeedUrl`].
+    /// It starts no session and sets no cookie, even in the `web` group, as calendar apps send
+    /// none back. Link to it with [`FeedUrl`].
     fn calendar<H, T>(&mut self, uri: &str, handler: H) -> &mut Route
     where
         H: Handler<T>,
@@ -66,6 +75,8 @@ impl CalendarRoutes for Router {
         T: 'static,
     {
         self.get(uri, handler)
+            .without_middleware::<StartSession>()
+            .without_middleware::<PreventRequestForgery>()
             .middleware(CacheHeaders::new().no_cache().etag())
     }
 }

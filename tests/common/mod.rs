@@ -16,7 +16,9 @@ use laravel::model::{BelongsTo, model};
 use laravel::prelude::*;
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
-use laravel_calendar::{Calendar, CalendarFeed, CalendarRoutes, CalendarServiceProvider, Event};
+use laravel_calendar::{
+    Calendar, CalendarFeed, CalendarRoutes, CalendarServiceProvider, Event, Rsvp,
+};
 
 laravel::db::migrations!(fn migrations = "tests/migrations");
 
@@ -47,6 +49,7 @@ pub struct Booking {
     pub title: String,
     pub starts_at: Timestamp,
     pub ends_at: Timestamp,
+    pub url: Option<String>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 
@@ -56,12 +59,25 @@ pub struct Booking {
 
 impl Booking {
     pub fn event(&self) -> Event {
-        Event::create(&self.title)
+        let event = Event::create(&self.title)
             .uid(format!("booking-{}@acme.test", self.id))
             .starts_at(self.starts_at)
             .ends_at(self.ends_at)
-            .updated_at(self.updated_at)
+            .updated_at(self.updated_at);
+        match &self.url {
+            Some(url) => event.url(url),
+            None => event,
+        }
     }
+}
+
+/// Someone invited to a booking, with their answer as a column.
+#[model]
+pub struct Guest {
+    pub id: i64,
+    pub email: String,
+    #[default]
+    pub rsvp: Rsvp,
 }
 
 impl CalendarFeed for User {
@@ -237,8 +253,9 @@ pub fn configure_on(url: &str) -> ApplicationBuilder {
             let calendar = calendar.ticketing::<User>();
             providers.add(calendar);
         })
+        // In the web group, as the README's src/routes/web.rs has it.
         .with_routing(|routing, _| {
-            routing.routes(|route| {
+            routing.web(|route| {
                 route.calendar("/calendars/team.ics", team);
             });
         })

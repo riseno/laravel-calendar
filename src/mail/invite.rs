@@ -216,6 +216,27 @@ impl Invite {
         crate::parse(&self.ics).expect("the writer's output reads back")
     }
 
+    /// The invite an `.ics` of ours is, as an email of the app's own carries it, for the test
+    /// assertions: its method, uid, sequence, title and attendees.
+    pub(crate) fn read(ics: &str) -> Option<Self> {
+        let calendar = crate::parse(ics).ok()?;
+        let method = [Method::Request, Method::Cancel]
+            .into_iter()
+            .find(|method| calendar.get("METHOD") == Some(method.as_str()))?;
+        let entry = *calendar.events().first()?;
+        let mut event = Event::create(entry.get("SUMMARY")?).uid(entry.get("UID")?);
+        for attendee in entry.all("ATTENDEE") {
+            event = event.attendee(attendee.value.strip_prefix("mailto:")?);
+        }
+        Some(Self {
+            event,
+            method,
+            sequence: entry.get("SEQUENCE")?.parse().ok()?,
+            ics: ics.to_owned(),
+            subject: None,
+        })
+    }
+
     fn default_subject(&self) -> String {
         let when = when(&self.event, Style::Short);
         match (self.method, self.sequence) {

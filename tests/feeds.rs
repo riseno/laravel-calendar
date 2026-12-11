@@ -4,6 +4,7 @@
 mod common;
 
 use common::{Booking, Team, Unregistered, cluster, path_of, user_with_bookings};
+use laravel::Application;
 use laravel::db::{self, col};
 use laravel::testing::prelude::*;
 use laravel_calendar::{CalendarFeed, Error, FeedUrl};
@@ -67,6 +68,26 @@ async fn a_public_feed_is_a_calendar_with_an_etag_and_a_304_when_nothing_changed
 }
 
 #[laravel::test]
+async fn polling_a_feed_in_the_web_group_keeps_no_session() {
+    let cluster = cluster(1).await;
+    let response = cluster.app().get("/calendars/team.ics").await;
+    response.assert_ok();
+    assert_eq!(
+        response.header("set-cookie"),
+        None,
+        "a calendar app sends no cookie back"
+    );
+    let etag = response.header("etag").unwrap().to_owned();
+    let unchanged = cluster
+        .app()
+        .get("/calendars/team.ics")
+        .header("if-none-match", &etag)
+        .await;
+    unchanged.assert_status(304);
+    assert_eq!(unchanged.header("set-cookie"), None);
+}
+
+#[laravel::test]
 async fn a_feed_leaves_out_an_event_it_cant_write_and_serves_the_rest() {
     let cluster = cluster(1).await;
     cluster
@@ -97,6 +118,40 @@ async fn a_feed_leaves_out_an_event_it_cant_write_and_serves_the_rest() {
     assert!(
         logged.contains("WARN") && logged.contains("Backwards\\nERROR forged line"),
         "a warning names it, on one line: {logged}"
+    );
+}
+
+#[laravel::test]
+async fn a_feed_keeps_an_event_whose_url_isnt_a_web_page_without_its_url() {
+    let cluster = cluster(1).await;
+    cluster
+        .on(0, async || {
+            let ann = user_with_bookings("Ann", "ann@example.com", &[])
+                .await
+                .unwrap();
+            let starts: laravel::time::Timestamp = "2026-12-15T10:00:00Z".parse().unwrap();
+            Booking::create()
+                .user_id(ann.id)
+                .title("Launch")
+                .starts_at(starts)
+                .ends_at(starts)
+                .url("javascript:alert(1)")
+                .await
+                .unwrap();
+        })
+        .await;
+
+    let (response, logged) = logged(cluster.app().get("/calendars/team.ics")).await;
+    let calendar = laravel_calendar::parse(&response.assert_ok().text()).unwrap();
+    let [launch] = calendar.events()[..] else {
+        panic!("one event")
+    };
+    assert_eq!(launch.get("URL"), None);
+    assert!(
+        logged.contains("WARN")
+            && logged.contains("left out an event's URL")
+            && logged.contains("`Launch`"),
+        "{logged}"
     );
 }
 
@@ -442,4 +497,42 @@ async fn a_model_that_isnt_a_registered_feed_says_how_to_register_it() {
         error.to_string().contains(".feed::<Unregistered>()"),
         "{error}"
     );
+}
+
+#[laravel::test]
+async fn production_doesnt_start_until_app_url_is_the_public_url() {
+    let boot = async |env: &str, url: Option<&str>, provider: bool| {
+        let mut builder = Application::configure()
+            .for_testing(env!("CARGO_MANIFEST_DIR"))
+            .with_envs([("APP_ENV", env), ("APP_KEY", common::app_key(1).as_str())]);
+        if let Some(url) = url {
+            builder = builder.with_env("APP_URL", url);
+        }
+        if provider {
+            builder = builder.with_providers(|providers| {
+                providers.add(laravel_calendar::CalendarServiceProvider::new());
+            });
+        }
+        builder.create().boot().await
+    };
+    for url in [
+        Some("not-a-url"),
+        None,
+        Some("http://localhost"),
+        Some("https://"),
+        Some("ftp://acme.test"),
+    ] {
+        let error = boot("production", url, true).await.unwrap_err().to_string();
+        assert!(
+            error.contains("`APP_URL` is `")
+                && error.contains("set it to your application's public https:// URL, which feed links, invites and calendar uids use"),
+            "{url:?}: {error}"
+        );
+    }
+    for url in ["https://acme.test", "http://calendar.acme.test:8080/app"] {
+        boot("production", Some(url), true).await.unwrap();
+    }
+    boot("local", Some("not-a-url"), true).await.unwrap();
+    boot("testing", None, true).await.unwrap();
+    boot("production", Some("not-a-url"), false).await.unwrap();
 }

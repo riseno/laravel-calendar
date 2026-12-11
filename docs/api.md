@@ -29,18 +29,19 @@ sends, and how to check it in real calendar apps.
 | `.refresh_interval(span)` | `REFRESH-INTERVAL;VALUE=DURATION` and `X-PUBLISHED-TTL`, such as `1.hour()` |
 | `.event(event)`, `.events(iter)` | Adds events |
 | `.to_ics() -> Result<String, Error>` | The text: CRLF, folded at 75 octets, a `VTIMEZONE` per zone used |
-| `impl IntoResponse` | `text/calendar; charset=utf-8`; an event that can't be written is left out, with a warning in the log that names it |
+| `impl IntoResponse` | `text/calendar; charset=utf-8`; an event that can't be written is left out, and a URL that isn't a web page, with a warning in the log that names the event |
 
 ## Event
 
 | Item | Writes |
 | --- | --- |
 | `Event::create(title)` | `SUMMARY` |
-| `.uid(uid)` | `UID`; without it, `{hash of title and start}@laravel-calendar` (invites need one) |
+| `.uid(uid)` | `UID`; without it, `{hash of title and start}@{domain}` (invites need one) |
+| `.uid_for(&model)` | `UID:{morph name}-{key}@{domain}`, such as `booking-42@acme.test` |
 | `.starts_at(at)`, `.ends_at(at)` | `DTSTART`, `DTEND`; see [times](#times-repeats-attendees) |
 | `.location(text)` | `LOCATION` |
 | `.description(text)` | `DESCRIPTION` |
-| `.url(url)` | `URL`, for an `http://` or `https://` link only |
+| `.url(url)` | `URL`: an `http://` or `https://` link, else `Error::BadUrl` |
 | `.organizer(address)` | `ORGANIZER;CN=..:mailto:..`; invites default to `MAIL_FROM_ADDRESS`/`MAIL_FROM_NAME` |
 | `.attendee(attendee)` | `ATTENDEE;CUTYPE=INDIVIDUAL;ROLE=..;PARTSTAT=..[;RSVP=TRUE][;CN=..]:mailto:..` |
 | `.alarm_before(span)` | `VALARM` with `ACTION:DISPLAY`, `TRIGGER:-PT15M` |
@@ -50,6 +51,11 @@ sends, and how to check it in real calendar apps.
 | `.except(at)` | `EXDATE`, in the start's form |
 | `.updated_at(timestamp)` | `LAST-MODIFIED`, and `DTSTAMP` outside invites |
 | `.links() -> Links` | [Add-to-calendar links](#links) |
+| `.validate() -> Result<(), Error>` | The checks `to_ics` makes, to refuse a form's event before saving it |
+
+`{domain}` is `CALENDAR_UID_DOMAIN`, or else `APP_URL`'s host (`localhost` outside an
+application). Set it once: a calendar keeps an event whose uid changed as a copy that no update
+or cancellation reaches.
 
 Addresses are anything that becomes a `laravel::mail::Address`: `"ann@example.com"`,
 `("ann@example.com", "Ann Lee")`, an `Address`, or your `User` once it implements
@@ -74,7 +80,8 @@ means the end of that day in the start's zone, so that day's occurrence is kept.
 
 `Attendee::new(address)`, `.optional()` (`ROLE=OPT-PARTICIPANT`), `.answered(Rsvp)` (`PARTSTAT`;
 `RSVP=TRUE` only while it's `NeedsAction`). `Rsvp`: `NeedsAction`, `Accepted`, `Declined`,
-`Tentative`; `.as_str()`.
+`Tentative`, a `laravel::Enum`: a model column, a form field and JSON hold `needs_action` (the default),
+`accepted`, `declined` or `tentative`.
 
 ## Links
 
@@ -87,16 +94,18 @@ means the end of that day in the start's zone, so that day's occurrence is kept.
 | `ics()` | `data:text/calendar;charset=utf-8;base64,..` |
 
 Each returns `Result<String, Error>`, failing as `to_ics` would. Values are percent-encoded
-(RFC 3986 unreserved characters stay). Google gets a zoned event's local times with `ctz` (or
-`stz` and `etz`), Outlook UTC, Yahoo the event's wall time. Attendees are left out.
+(RFC 3986 unreserved characters stay), zone names too. Google gets a zoned event's local times
+with `ctz` (or `stz` and `etz`), Outlook UTC, Yahoo the event's wall time. The organizer and the
+attendees are left out, of `ics()` too. A repeating event: Google gets its `RRULE` without its
+`EXDATE`s, Outlook, Microsoft 365 and Yahoo its first occurrence, and `ics()` all of it.
 
 ## Feeds
 
 | Item | Does |
 | --- | --- |
-| `route.calendar(uri, handler)` (`CalendarRoutes` on `Router`) | `GET`/`HEAD` with `CacheHeaders::new().no_cache().etag()`: an ETag of the body, `304` when it matches |
+| `route.calendar(uri, handler)` (`CalendarRoutes` on `Router`) | `GET`/`HEAD` with `CacheHeaders::new().no_cache().etag()`: an ETag of the body, `304` when it matches; without `StartSession` and `PreventRequestForgery`, so no session or cookie in the `web` group |
 | `trait CalendarFeed: Model` | `async fn calendar_feed(&self) -> Result<Calendar>`, called on each request |
-| `.calendar_feed_url() -> Result<FeedUrl>` | The row's signed link, made on first use, the same afterwards; a new one when `APP_KEY` and `APP_PREVIOUS_KEYS` no longer open the old |
+| `.calendar_feed_url() -> Result<FeedUrl>` | The row's signed link, made on first use, the same afterwards; a new one when `APP_KEY` and `APP_PREVIOUS_KEYS` no longer open the old (keep a rotated key in `APP_PREVIOUS_KEYS` while subscriptions should work) |
 | `.revoke_calendar_feed()` | Deletes the row's token: its links answer 404 |
 | `CalendarServiceProvider::new().feed::<M>()` | Serves `M`'s feeds; without it `calendar_feed_url` is `Error::FeedNotRegistered` |
 | `FeedUrl::new(url)`, `.https()`, `.webcal()`, `Display` | A feed's two links; serializes as `{"https", "webcal"}`; `Debug` leaves out the query |
@@ -112,6 +121,11 @@ The signature covers the scheme and host. Serve the application over HTTPS and r
 to it, keeping the query, as production sites do: some apps fetch a `webcal://` link over `http://`
 first. Behind a load balancer, [trust it](https://github.com/laravel/rust-framework/blob/0.x/docs/middleware.md#trusting-proxies)
 so requests show as `https`.
+
+Rotating `APP_KEY` is Laravel's: put the old key in `APP_PREVIOUS_KEYS`, and the old links keep
+their signature and their token's encrypted copy. Calendar apps never learn a new link, so keep
+the old key there for as long as subscriptions should work. Once it's gone, the old links answer
+403, and `calendar_feed_url()` makes a new token and link that each subscriber adds again.
 
 ## Invites
 
@@ -138,8 +152,12 @@ needs the application's MiniJinja views, as other mail does.
 The email, as SES and SMTP send it (`Email::to_mime`): `multipart/mixed` with the
 `multipart/alternative` text and HTML, then the calendar part with
 `Content-Type: text/calendar; charset=utf-8; method=REQUEST` and
-`Content-Disposition: attachment; filename="invite.ics"`, base64. Resend builds its own MIME from
-the attachment's `content_type`.
+`Content-Disposition: attachment; filename="invite.ics"`, in 7bit, or quoted-printable for text
+outside ASCII. Resend builds its own MIME from the attachment's `content_type`.
+
+To see an invite before a real mailer: the log mailer logs the text body and `attachments=1`, not
+the calendar. `invite.method()`, `.uid()`, `.sequence()` and `.ics()` say what it carries, and
+`String::from_utf8(mail::render(invite)?.to_mime().await?)` is the whole email as SMTP sends it.
 
 ## Replies
 
@@ -157,7 +175,8 @@ their quotes.
 
 ## Testing your app
 
-`InviteAssertions` for `laravel::mail::MailFake`, over sent and queued invites to an address:
+`InviteAssertions` for `laravel::mail::MailFake`, over the invites sent and queued to an address,
+and the `text/calendar` attachments of `Message`s (`message.attach(invite.attachment())`):
 
 | Method | Passes when |
 | --- | --- |
@@ -166,22 +185,24 @@ their quotes.
 | `assert_not_invited(email)` | No request went to `email` |
 | `assert_not_cancelled(email)` | No cancellation went to `email` |
 
-A failure lists every invite there was: method, title, uid, sequence and recipients.
+A failure lists every invite there was (method, title, uid, sequence and recipients), and points
+at the line of the test that asserted. An invite in a mailable type of your own isn't seen:
+attach it to a `Message`, or assert on `mail.sent::<YourMail>()`.
 
 ## laravel-ticketing
 
-Feature `ticketing`, on laravel-ticketing 0.1.
+Feature `ticketing`, on laravel-ticketing 0.2.
 
 | Item | Does |
 | --- | --- |
-| `ticketing::event(&show)` | The event as `ticketing-event-{id}@{host}`: name, times, venue. `None` without a start |
-| `ticketing::tickets(&user, &show)` | The holder's entry, `ticketing-event-{id}-user-{user}@{host}`: one line per valid ticket (`Reserved: Stalls, row A, seat 12 (ticket 7)`), the tickets' time slot when they share one, the holder as attendee |
+| `ticketing::event(&show)` | The event as `ticketing-event-{id}@{domain}`: name, times, venue. `None` without a start |
+| `ticketing::tickets(&user, &show)` | The holder's entry, `ticketing-event-{id}-user-{user}@{domain}`: one line per valid ticket (`Reserved: Stalls, row A, seat 12 (ticket 7)`), the tickets' time slot when they share one, the holder as attendee |
 | `ticketing::invite(&user, &show)` | `Invite::request` of that entry, `None` without a start or an email |
-| `ticketing::upcoming(&user)` | `Calendar::create("My tickets")` with an entry per event not yet over |
+| `ticketing::upcoming(&user) -> Vec<Event>` | An entry per event not yet over, soonest first, for `Calendar::create(..).events(..)` |
 | `ticketing::send_updates::<User>(&show)` | Sends each invited holder their entry again, after the event changed |
 | `CalendarServiceProvider::new().ticketing::<User>()` | Listens for `TicketTransferred`, `RefundIssued`, `OrderRefunded`, `OrderCancelled` |
 
-`{host}` is `APP_URL`'s host. Each listener runs once per event id (`Inbox::once`, consumers
+`{domain}` is [the uid domain](#event). Each listener runs once per event id (`Inbox::once`, consumers
 `laravel-calendar:ticket-transferred`, `:refund-issued`, `:order-refunded`, `:order-cancelled`).
 For each holder whose entry was invited before (it has a `calendar_sequences` row), it queues the
 entry again: a request while they hold tickets, else a cancellation. A transfer's new holder is
@@ -190,18 +211,20 @@ invited when the old holder's entry was.
 ## Errors
 
 `laravel_calendar::Error`, `#[non_exhaustive]`, `Status` 500 unless noted; async calls return it
-inside `laravel::Error` (`error.downcast_ref::<Error>()`).
+inside `laravel::Error` (`error.downcast_ref::<Error>()`). The 422s are about an event's own data
+or text from outside, so a handler that returns them with `?` refuses the request.
 
 | Variant | Message |
 | --- | --- |
 | `NoStart { event }` | The event `Launch` has no start: give it one with .starts_at(..). |
-| `EndsBeforeStart { event }` | The event `Launch` ends before it starts: give .ends_at(..) a time after .starts_at(..). |
-| `MixedTimes { event }` | ..starts and ends with different kinds of time: give .starts_at(..) and .ends_at(..) two dates for an all-day event, or two times. |
-| `BadRepeat { event, part, value, range }` | ..repeats with .on_day(40), which no calendar can read: give it a day from 1 to 31, or -1 to -31 from the end. |
+| `EndsBeforeStart { event }` (422) | The event `Launch` ends before it starts: give .ends_at(..) a time after .starts_at(..). |
+| `MixedTimes { event }` (422) | ..starts and ends with different kinds of time: give .starts_at(..) and .ends_at(..) two dates for an all-day event, or two times. |
+| `BadRepeat { event, part, value, range }` (422) | ..repeats with .on_day(40), which no calendar can read: give it a day from 1 to 31, or -1 to -31 from the end. |
+| `BadUrl { event, url }` (422) | ..has a URL that isn't a web page: give .url(..) an http:// or https:// link. |
 | `NoUid { event }` | ..has no uid, which an invite needs so that its updates and cancellation find it: give it one that never changes, such as .uid("booking-42@acme.test"). |
 | `NoAttendees { event }` | ..has no attendees, so its invite would go to nobody: add them with .attendee(..). |
 | `FeedNotRegistered { model }` | `User` isn't a calendar feed of this application: register it with CalendarServiceProvider::new().feed::<User>(). |
-| `Parse { reason }` (422) | That isn't iCalendar text: line 2 ("SUMMARY") isn't a property: it has no `:`. |
+| `Parse { reason }` (422) | That isn't iCalendar text: line 2 ("SUMMARY") isn't a property: it has no `:`. (The line's first 40 characters, control characters escaped.) |
 | `NotAReply { reason }` (422) | That calendar isn't a reply to an invite: its METHOD isn't REPLY. |
 
 ## Tables, routes and settings
@@ -211,9 +234,16 @@ inside `laravel::Error` (`error.downcast_ref::<Error>()`).
 | `calendar_feed_tokens` | `id`, `owner_type` (the model's morph name), `owner_id` (its key), `token_hash` (SHA-256 hex, unique), `token` (encrypted with `APP_KEY`), timestamps; unique (`owner_type`, `owner_id`) |
 | `calendar_sequences` | `id`, `uid` (unique), `sequence`, `fingerprint` (SHA-256 hex), timestamps |
 
-The package has no settings of its own. It reads `APP_URL` (links outside a request, ticketing
-uids), `APP_KEY` and `APP_PREVIOUS_KEYS` (signatures, token encryption), `APP_SIGNED_URL_IGNORE`,
-and `MAIL_FROM_ADDRESS`/`MAIL_FROM_NAME` (the default organizer).
+| Setting | Does |
+| --- | --- |
+| `CALENDAR_UID_DOMAIN` | The domain of the uids the package makes (`uid_for`, the fallback, ticketing's); `APP_URL`'s host without it |
+
+It also reads `APP_URL` (links outside a request, the uid domain), `APP_KEY` and
+`APP_PREVIOUS_KEYS` (signatures, token encryption), `APP_SIGNED_URL_IGNORE`, and
+`MAIL_FROM_ADDRESS`/`MAIL_FROM_NAME` (the default organizer). With `APP_ENV=production` and the
+provider registered, the application doesn't start unless `APP_URL` is an `http://` or `https://`
+URL with a host other than `localhost`: "`APP_URL` is `..`: set it to your application's public
+https:// URL, which feed links, invites and calendar uids use."
 
 ## What the files say
 

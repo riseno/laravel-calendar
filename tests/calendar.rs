@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::golden;
+use common::{Booking, cluster, golden, user_with_bookings};
 use laravel::time::civil::{Weekday, date};
 use laravel::time::tz::TimeZone;
 use laravel::time::{Timestamp, ToSpan, ZonedDateTime};
@@ -448,7 +448,7 @@ fn hostile_text_stays_inside_its_own_value() {
 }
 
 #[test]
-fn only_web_pages_are_kept_as_the_events_url() {
+fn an_event_whose_url_isnt_a_web_page_cant_be_written() {
     for page in [
         "javascript:alert(document.cookie)",
         "JavaScript:alert(1)",
@@ -456,14 +456,26 @@ fn only_web_pages_are_kept_as_the_events_url() {
         "data:text/html,<script>alert(1)</script>",
         "vbscript:msgbox(1)",
         "file:///etc/passwd",
+        "",
     ] {
         let event = Event::create("Launch")
             .starts_at(at("2026-12-11T15:00:00Z"))
             .url(page);
-        let ics = Calendar::default().event(event).to_ics().unwrap();
+        let expected = Error::BadUrl {
+            event: "Launch".into(),
+            url: page.into(),
+        };
+        assert_eq!(event.validate(), Err(expected.clone()), "{page:?}");
+        assert_eq!(
+            Calendar::default().event(event.clone()).to_ics(),
+            Err(expected.clone())
+        );
+        assert_eq!(event.links().ics(), Err(expected.clone()));
+        let message = expected.to_string();
         assert!(
-            !vevent(&ics).iter().any(|line| line.starts_with("URL")),
-            "{page:?}: {ics}"
+            message.contains("`Launch`")
+                && message.contains("give .url(..) an http:// or https:// link"),
+            "{message}"
         );
     }
     for page in ["https://acme.test/launch", "HTTP://acme.test/launch"] {
@@ -586,10 +598,34 @@ fn events_that_cant_be_written_say_what_to_change() {
         ),
     ];
     for (event, expected) in cases {
+        assert_eq!(
+            event.validate(),
+            Err(expected.clone()),
+            "checked before saving"
+        );
         let error = Calendar::default().event(event).to_ics().unwrap_err();
         assert_eq!(error, expected);
         assert!(error.to_string().contains("Launch"), "{error}");
     }
+}
+
+#[test]
+fn an_events_own_data_answers_422_and_a_missing_start_500() {
+    let starts = at("2026-12-11T15:00:00Z");
+    let status = |event: Event| {
+        let error = event.validate().unwrap_err();
+        laravel::Error::from(error).status().as_u16()
+    };
+    let launch = || Event::create("Launch").starts_at(starts);
+    assert_eq!(status(launch().ends_at(starts - 1.hour())), 422);
+    assert_eq!(status(launch().ends_at(date(2026, 12, 12))), 422);
+    assert_eq!(status(launch().repeat(Repeat::monthly().on_day(40))), 422);
+    assert_eq!(status(launch().url("javascript:alert(1)")), 422);
+    assert_eq!(
+        status(Event::create("Launch")),
+        500,
+        "the app forgot a start"
+    );
 }
 
 #[test]
@@ -652,4 +688,71 @@ fn every_zone_gets_only_changes_that_happen() {
             );
         }
     }
+}
+
+fn uid(event: Event) -> String {
+    let ics = Calendar::default().event(event).to_ics().unwrap();
+    let calendar = laravel_calendar::parse(&ics).unwrap();
+    calendar.events()[0].get("UID").unwrap().to_owned()
+}
+
+#[laravel::test]
+async fn uids_are_each_rows_own_at_the_applications_domain_on_every_server() {
+    let launch = || Event::create("Launch").starts_at(at("2026-12-11T15:00:00Z"));
+    assert!(
+        uid(launch()).ends_with("@localhost"),
+        "outside an application"
+    );
+
+    let cluster = cluster(1).await;
+    let servers = [0, 1]
+        .map(|_| cluster.instance(|builder| builder.with_env("APP_URL", "https://acme.test")));
+    let rows = servers[0]
+        .scope(async || {
+            let ann = user_with_bookings("Ann", "ann@example.com", &["Lunch", "Lunch"])
+                .await
+                .unwrap();
+            let lunches = Booking::query().order_by(Booking::id).get().await.unwrap();
+            // The same title, at the same time.
+            laravel::db::table("bookings")
+                .filter(laravel::db::col("user_id").eq(ann.id))
+                .update(laravel::db::values! { starts_at: lunches[0].starts_at })
+                .await
+                .unwrap();
+            Booking::query().order_by(Booking::id).get().await.unwrap()
+        })
+        .await;
+    for server in &servers {
+        let uids = server
+            .scope(async || {
+                let [first, second] = &rows[..] else {
+                    panic!("two bookings")
+                };
+                (
+                    uid(launch()),
+                    uid(first.event().uid_for(first)),
+                    uid(second.event().uid_for(second)),
+                )
+            })
+            .await;
+        let (fallback, first, second) = uids;
+        assert!(
+            fallback.ends_with("@acme.test") && fallback.len() == 32 + "@acme.test".len(),
+            "{fallback}"
+        );
+        assert_eq!(first, format!("booking-{}@acme.test", rows[0].id));
+        assert_eq!(second, format!("booking-{}@acme.test", rows[1].id));
+    }
+
+    let renamed = cluster.instance(|builder| {
+        builder.with_envs([
+            ("APP_URL", "https://acme.test"),
+            ("CALENDAR_UID_DOMAIN", "calendar.acme.test"),
+        ])
+    });
+    let (fallback, first) = renamed
+        .scope(async || (uid(launch()), uid(rows[0].event().uid_for(&rows[0]))))
+        .await;
+    assert!(fallback.ends_with("@calendar.acme.test"), "{fallback}");
+    assert_eq!(first, format!("booking-{}@calendar.acme.test", rows[0].id));
 }

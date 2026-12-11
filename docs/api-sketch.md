@@ -198,3 +198,9 @@ step ("The event `Launch` has no start: call .starts_at(..)").
 - The RRULE parts are written in RFC 5545's examples' order (`BYMONTH`, `BYDAY`, `BYMONTHDAY`).
 - After the security review, the private feed's token moved from the path to the query string
   (`/calendar/feeds/feed.ics?token=..&signature=..`), since Laravel Rust logs and traces paths.
+- After the dogfood test: `ticketing::upcoming` returns the entries, so a buyer's feed can be
+  named and hold the app's own events; `Event::uid_for(&model)` and `CALENDAR_UID_DOMAIN` give
+  uids at the app's own domain (ticketing's too); a URL that isn't a web page is `Error::BadUrl`,
+  not dropped; `event.validate()`; `Rsvp` is a `laravel::Enum` column; links leave out the
+  organizer as well; `route.calendar` keeps no session; the assertions read invites attached to a
+  `Message`; and the `ticketing` feature is on laravel-ticketing 0.2.

@@ -1,6 +1,7 @@
 #![doc = include_str!("../README.md")]
 
 mod calendar;
+mod config;
 mod error;
 mod http;
 mod links;

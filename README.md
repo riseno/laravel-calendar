@@ -13,18 +13,18 @@ tickets too.
 # use laravel::time::{Timestamp, ToSpan};
 # use laravel_calendar::*;
 # #[laravel::model::model] pub struct User { pub id: i64, pub email: String }
+# #[laravel::model::model] pub struct Booking { pub id: i64, pub title: String, pub starts_at: Timestamp }
 # impl CalendarFeed for User { async fn calendar_feed(&self) -> laravel::Result<Calendar> { unimplemented!() } }
 # mod calendars { pub async fn team() -> laravel::Result<laravel_calendar::Calendar> { unimplemented!() } }
-# async fn example(providers: &mut laravel::foundation::Providers, route: &mut Router, user: User, starts: Timestamp) -> laravel::Result<()> {
+# async fn example(providers: &mut laravel::foundation::Providers, route: &mut Router, user: User, booking: Booking) -> laravel::Result<()> {
 // Register the provider (src/app.rs)
 providers.add(CalendarServiceProvider::new().feed::<User>());
 
-// An event
-let launch = Event::create("Launch")
-    .uid("launch-2026@acme.test")
-    .starts_at(starts)
-    .ends_at(starts + 1.hour())
-    .location("Main hall")
+// An event, from a row of yours
+let launch = Event::create(&booking.title)
+    .uid_for(&booking)                     // booking-42@acme.test
+    .starts_at(booking.starts_at)
+    .ends_at(booking.starts_at + 1.hour())
     .attendee(user.email.as_str())
     .alarm_before(15.minutes());
 
@@ -65,7 +65,7 @@ Every type, method, table and message is in the [reference](docs/api.md).
 ```toml
 [dependencies]
 laravel-calendar = { git = "https://github.com/riseno/laravel-calendar" }
-# laravel-calendar = { git = "...", features = ["ticketing"] }   # with laravel-ticketing
+# laravel-calendar = { git = "...", features = ["ticketing"] }   # with laravel-ticketing 0.2
 ```
 
 ```rust,no_run
@@ -78,7 +78,8 @@ Application::configure().with_providers(|providers| {
 
 Then `cargo run -- migrate`: the package keeps two tables, `calendar_feed_tokens` and
 `calendar_sequences`. It needs Laravel Rust 0.3 with a database (SQLite, PostgreSQL or MySQL), an
-`APP_KEY`, and `APP_URL` set to the public URL, as links in email and feeds use it.
+`APP_KEY`, and `APP_URL` set to the public URL, as links in email and feeds use it: in production,
+the application doesn't start without one.
 
 ## Build an event
 
@@ -123,9 +124,11 @@ let ics: String = calendar.to_ics()?;
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-- **`uid`** is the event's identity in everyone's calendar and must never change: use the model's
-  key at your domain, such as `booking-42@acme.test`. Invites need one. Feeds and links work
-  without it, with a hash of the title and start.
+- **`uid`** is the event's identity in everyone's calendar and must never change. For a row of
+  yours, `.uid_for(&booking)` gives `booking-42@acme.test`: its morph name and key at
+  `CALENDAR_UID_DOMAIN`, or else `APP_URL`'s host. Set the domain once, as a calendar keeps an
+  event whose uid changed as a copy that no update or cancellation reaches. Invites need a uid;
+  feeds and links work without one, with a hash of the title and start.
 - **Times**: a `Timestamp` is written in UTC, a `ZonedDateTime` with its IANA zone (and a
   `VTIMEZONE` for Outlook), a `civil::Date` as a whole day. With dates, `ends_at` is the last day.
 - **Repeats**: `Repeat::daily()`, `weekly()`, `monthly()`, `yearly()`, with `.every(2)`,
@@ -134,7 +137,9 @@ let ics: String = calendar.to_ics()?;
 - **Text** is escaped and folded as RFC 5545 says, so a title can hold any characters: a line break
   in it stays in its value and can't start another property.
 - **Errors** name the event and what to change: an event without a start, one that ends before it
-  starts, or one that starts on a date and ends at a time.
+  starts, one that starts on a date and ends at a time, a repeat on a number no calendar reads, or
+  a URL that isn't a web page. `event.validate()?` checks one from a form before you save it, and
+  answers 422.
 
 ## Add-to-calendar links
 
@@ -152,9 +157,10 @@ links.ics()?;        // the event as an .ics file in a data: URL
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-The formats are spatie/calendar-links'. Links leave the attendees out, as pages and emails that
-carry them can be read by others. Gmail and Outlook drop `data:` links from email, so email an
-invite instead of `ics()`.
+The formats are spatie/calendar-links'. Links leave out the organizer and the attendees, as pages
+and emails that carry them can be read by others. Only `ics()` has the whole of a repeating event:
+Outlook and Yahoo add its first occurrence, and Google repeats it without the `.except(..)` days.
+Gmail and Outlook drop `data:` links from email, so email an invite instead of `ics()`.
 
 ## Email an invite
 
@@ -181,6 +187,8 @@ mail::queue(Invite::cancel(&event).await?).await?;    // the cancellation
   mail layout: copy it to `resources/views/vendor/calendar/invite.html` to change it.
 - To put the invite in an email of your own, such as the one with the tickets, attach it:
   `message.attach(invite.attachment())`.
+- To look at one without a mail provider (the log mailer shows only the text), `invite.ics()` is
+  its calendar and `mail::render(invite)?.to_mime().await?` the whole email.
 
 ## Serve a feed
 
@@ -194,7 +202,7 @@ pub async fn team() -> laravel::Result<Calendar> {
     let bookings = Booking::query().get().await?;
     Ok(Calendar::create("Team").events(bookings.iter().map(|booking| {
         Event::create(&booking.title)
-            .uid(format!("booking-{}@acme.test", booking.id))
+            .uid_for(booking)
             .starts_at(booking.starts_at)
             .updated_at(booking.updated_at)
     })))
@@ -212,8 +220,12 @@ let url = FeedUrl::new(route!(team)?);   // url.webcal() for Apple and Outlook, 
 The feed is read from the database on every request. `route.calendar` answers `text/calendar`
 with an ETag, and `304 Not Modified` to a calendar app that already has the same contents: the
 same data always gives the same file, as each event's `DTSTAMP` is its `updated_at` (or its start).
-`Calendar::create("Team").refresh_interval(1.hour())` asks subscribers to look every hour
+It starts no session and sets no cookie, in `src/routes/web.rs` too, as calendar apps send none
+back. `Calendar::create("Team").refresh_interval(1.hour())` asks subscribers to look every hour
 (`REFRESH-INTERVAL`, `X-PUBLISHED-TTL`).
+
+A feed shows its events as you build them, attendees and organizer included, which a private
+feed may want and a public one mustn't: leave `.attendee(..)` out of a public feed's events.
 
 ## Give each user a private feed
 
@@ -250,8 +262,10 @@ user.revoke_calendar_feed().await?;          // that link stops working; the nex
 - The token rides in the query string, which Laravel Rust leaves out of its logs and traces. A
   proxy's access log (nginx, a load balancer) still records whole URLs, as it does for any secret
   calendar address, so keep those logs as private as the feeds.
-- Rotating `APP_KEY` keeps the links working while the old key is in `APP_PREVIOUS_KEYS`. Without
-  it the old links stop working, and `calendar_feed_url()` hands out a new one.
+- Rotating `APP_KEY` keeps the links working while the old key is in `APP_PREVIOUS_KEYS`, as
+  Laravel rotates keys. Calendar apps never learn a new link, so keep it there for as long as
+  subscriptions should work: without it the old links answer 403 for good, and
+  `calendar_feed_url()` hands out a new one that each subscriber has to add again.
 - Show both links: `url.webcal()` opens Apple Calendar's and Outlook's subscribe dialog, and
   `url.https()` goes in Google Calendar's "From URL".
 
@@ -279,7 +293,7 @@ async fn rsvp(email: laravel_mailbox::InboundEmail) -> laravel::Result<()> {
             continue; // anyone can send an email: only take an answer from the attendee themselves
         }
         // Find reply.uid's event and its attendee reply.attendee in your tables, and save
-        // reply.rsvp (Rsvp::Accepted, Declined or Tentative)...
+        // reply.rsvp (Rsvp::Accepted, Declined or Tentative), a model column of its own...
     }
     Ok(())
 }
@@ -302,10 +316,10 @@ use laravel_calendar::{Calendar, CalendarFeed, CalendarServiceProvider, ticketin
 # #[laravel::model::model] pub struct User { pub id: i64, pub email: String }
 # impl laravel_ticketing::HasTickets for User {}
 
-// The buyer's private feed: their upcoming events
+// The buyer's private feed: their upcoming events, with your own if you like
 impl CalendarFeed for User {
     async fn calendar_feed(&self) -> laravel::Result<Calendar> {
-        ticketing::upcoming(self).await
+        Ok(Calendar::create("My tickets").events(ticketing::upcoming(self).await?))
     }
 }
 
@@ -330,7 +344,7 @@ ticketing::send_updates::<User>(&concert).await?;
 `OrderCancelled`, once each (laravel-ticketing's inbox), and sends the holders their updated entry
 or its cancellation. Only entries that were invited get one: an application that never sent an
 invite never sends a cancellation. A ticket's new holder gets an invite when the old holder had
-one.
+one. Entries' uids end in your uid domain, as `uid_for`'s do.
 
 ## Test your app
 
@@ -350,8 +364,9 @@ mail.assert_not_cancelled("ann@example.com");
 ```
 
 `assert_invited`, `assert_cancelled`, `assert_not_invited` and `assert_not_cancelled` look at the
-invites sent and queued, and say what there was when they fail. `invite.calendar()` reads its
-`.ics` back; `laravel_calendar::parse(&response.text())` reads a feed's.
+invites sent and queued, those attached to a `Message` of yours included, and say what there was
+when they fail, at the line of your test. `invite.calendar()` reads its `.ics` back;
+`laravel_calendar::parse(&response.text())` reads a feed's.
 
 ## How calendars show it
 

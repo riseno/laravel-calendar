@@ -16,8 +16,9 @@ use laravel_ticketing::{
     TicketStatus, TicketTransferred, TicketType, Venue,
 };
 
+use crate::config::uid_domain;
 use crate::models::sequence;
-use crate::{Calendar, Event, Invite};
+use crate::{Event, Invite};
 
 /// A ticketing event as a calendar event, for a public calendar of what's on: its name, start,
 /// end and venue. `None` for an event without a start.
@@ -40,7 +41,7 @@ pub async fn event(show: &Show) -> laravel::Result<Option<Event>> {
         return Ok(None);
     };
     let mut event = Event::create(&show.name)
-        .uid(format!("ticketing-event-{}@{}", show.id, host()))
+        .uid(format!("ticketing-event-{}@{}", show.id, uid_domain()))
         .starts_at(starts)
         .updated_at(show.updated_at);
     if let Some(ends) = show.ends_at {
@@ -96,7 +97,8 @@ pub async fn invite<U: HasTickets>(holder: &U, show: &Show) -> laravel::Result<O
     }
 }
 
-/// `holder`'s upcoming events, an entry each with their tickets, for their private feed.
+/// `holder`'s entries for the events not over yet, soonest first, for their private feed, on its
+/// own or with events of yours.
 ///
 /// ```no_run
 /// use laravel::model::model;
@@ -112,7 +114,7 @@ pub async fn invite<U: HasTickets>(holder: &U, show: &Show) -> laravel::Result<O
 ///
 /// impl CalendarFeed for User {
 ///     async fn calendar_feed(&self) -> laravel::Result<Calendar> {
-///         ticketing::upcoming(self).await
+///         Ok(Calendar::create("My tickets").events(ticketing::upcoming(self).await?))
 ///     }
 /// }
 /// ```
@@ -120,11 +122,11 @@ pub async fn invite<U: HasTickets>(holder: &U, show: &Show) -> laravel::Result<O
 /// # Errors
 ///
 /// Fails when the database can't be read.
-pub async fn upcoming<U: HasTickets>(holder: &U) -> laravel::Result<Calendar> {
+pub async fn upcoming<U: HasTickets>(holder: &U) -> laravel::Result<Vec<Event>> {
     let tickets = holder.tickets().get().await?;
     let ids: BTreeSet<i64> = tickets.iter().map(|ticket| ticket.event_id).collect();
     let now = laravel::now().timestamp();
-    let mut calendar = Calendar::create("My tickets");
+    let mut entries = Vec::new();
     for show in Show::query()
         .filter(Show::id.is_in(ids))
         .order_by(Show::starts_at)
@@ -136,10 +138,10 @@ pub async fn upcoming<U: HasTickets>(holder: &U) -> laravel::Result<Calendar> {
             && let Some(entry) =
                 entry(&show, holder.ticketing_id(), holder.ticketing_email()).await?
         {
-            calendar = calendar.event(entry);
+            entries.push(entry);
         }
     }
-    Ok(calendar)
+    Ok(entries)
 }
 
 /// Sends an update to each holder of tickets to `show` whose entry was invited, after you change
@@ -279,17 +281,7 @@ async fn sync<U: HasTickets>(show: i64, holder: i64, invite: bool) -> laravel::R
 }
 
 fn uid(show: i64, holder: i64) -> String {
-    format!("ticketing-event-{show}-user-{holder}@{}", host())
-}
-
-/// The application's host, so two applications' entries never share a uid in one calendar.
-fn host() -> String {
-    let url = &laravel::config().app.url;
-    let rest = url.split_once("://").map_or(url.as_str(), |(_, rest)| rest);
-    rest.split(['/', ':'])
-        .next()
-        .unwrap_or("localhost")
-        .to_owned()
+    format!("ticketing-event-{show}-user-{holder}@{}", uid_domain())
 }
 
 async fn venue(show: &Show) -> laravel::Result<Option<String>> {

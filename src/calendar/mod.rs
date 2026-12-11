@@ -208,7 +208,7 @@ pub(crate) fn fingerprint(event: &Event) -> Result<String, Error> {
     Ok(hex::encode(hash.finalize()))
 }
 
-/// The event's UID, or a stable one from its title and start.
+/// The event's UID, or a stable one from its title and start at the application's domain.
 pub(crate) fn uid_of(event: &Event) -> String {
     event.uid.clone().unwrap_or_else(|| {
         let start = event
@@ -217,12 +217,16 @@ pub(crate) fn uid_of(event: &Event) -> String {
             .map(|at| ics::utc(at.timestamp()))
             .unwrap_or_default();
         let hash = Sha256::digest(format!("{}\n{start}", event.title));
-        format!("{}@laravel-calendar", &hex::encode(hash)[..32])
+        format!(
+            "{}@{}",
+            &hex::encode(hash)[..32],
+            crate::config::uid_domain()
+        )
     })
 }
 
-/// Whether the event can be written: a start, an end of the same kind after it, and a repeat
-/// with numbers calendars can read.
+/// Whether the event can be written: a start, an end of the same kind after it, a repeat with
+/// numbers calendars can read, and a URL that's a web page.
 pub(crate) fn check(event: &Event) -> Result<(), Error> {
     let title = || event.title.clone();
     let starts = event
@@ -235,6 +239,18 @@ pub(crate) fn check(event: &Event) -> Result<(), Error> {
         }
         if ends.timestamp() < starts.timestamp() {
             return Err(Error::EndsBeforeStart { event: title() });
+        }
+    }
+    if let Some(url) = &event.url {
+        let web = ["http://", "https://"].iter().any(|scheme| {
+            url.get(..scheme.len())
+                .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
+        });
+        if !web {
+            return Err(Error::BadUrl {
+                event: title(),
+                url: url.clone(),
+            });
         }
     }
     let Some(repeat) = &event.repeat else {

@@ -8,8 +8,8 @@ mod common;
 use common::{User, cluster};
 use laravel::mail::{self, Message};
 use laravel::time::{Timestamp, ToSpan};
-use laravel_calendar::{InviteAssertions, ticketing};
-use laravel_ticketing::{Event as Show, Money, Outbox, Payment, Ticket, TicketType, Venue};
+use laravel_calendar::{Calendar, InviteAssertions, ticketing};
+use laravel_ticketing::{Event as Show, Money, Order, Outbox, Payment, Ticket, TicketType, Venue};
 
 async fn user(name: &str) -> User {
     User::create()
@@ -34,7 +34,7 @@ async fn concert(starts: Timestamp) -> (Show, TicketType) {
         .create()
         .name("General admission")
         .capacity(100)
-        .price(Money::usd(4900))
+        .price(Money::of("49.00", "USD").unwrap())
         .await
         .unwrap();
     (concert, ga)
@@ -112,7 +112,7 @@ async fn a_ticketing_event_and_a_holders_tickets_become_calendar_events() {
                 .create()
                 .name("Reserved")
                 .capacity(0)
-                .price(Money::usd(7900))
+                .price(Money::of("79.00", "USD").unwrap())
                 .await
                 .unwrap();
             reserved.add_seats(&stalls).await.unwrap();
@@ -217,7 +217,7 @@ async fn the_ticket_email_carries_the_invite_and_changes_send_updates_and_cancel
 }
 
 #[laravel::test]
-async fn a_buyers_feed_lists_their_upcoming_events() {
+async fn a_buyers_feed_has_their_upcoming_events_beside_the_apps_own() {
     let cluster = cluster(1).await;
     cluster
         .on(0, async || {
@@ -226,9 +226,17 @@ async fn a_buyers_feed_lists_their_upcoming_events() {
             let (next, ga) = concert(tomorrow()).await;
             sell(&old, &ann, 1).await;
             sell(&ga, &ann, 3).await;
-            let ics = ticketing::upcoming(&ann).await.unwrap().to_ics().unwrap();
+            let ics = Calendar::create("Ann's calendar")
+                .event(
+                    laravel_calendar::Event::create("Design review")
+                        .uid("meeting-1@acme.test")
+                        .starts_at(tomorrow()),
+                )
+                .events(ticketing::upcoming(&ann).await.unwrap())
+                .to_ics()
+                .unwrap();
             let calendar = laravel_calendar::parse(&ics).unwrap();
-            assert_eq!(calendar.get("X-WR-CALNAME"), Some("My tickets"));
+            assert_eq!(calendar.get("X-WR-CALNAME"), Some("Ann's calendar"));
             let uids: Vec<_> = calendar
                 .events()
                 .iter()
@@ -236,15 +244,15 @@ async fn a_buyers_feed_lists_their_upcoming_events() {
                 .collect();
             assert_eq!(
                 uids,
-                [format!(
-                    "ticketing-event-{}-user-{}@localhost",
-                    next.id, ann.id
-                )],
+                [
+                    "meeting-1@acme.test".to_owned(),
+                    format!("ticketing-event-{}-user-{}@localhost", next.id, ann.id)
+                ],
                 "not {}",
                 past.id
             );
             assert!(
-                calendar.events()[0]
+                calendar.events()[1]
                     .get("DESCRIPTION")
                     .unwrap()
                     .starts_with("3 tickets:")
@@ -272,7 +280,10 @@ async fn a_holder_sees_only_their_own_tickets_and_a_cancelled_order_reaches_each
             ] {
                 let invite = ticketing::invite(holder, &concert).await.unwrap().unwrap();
                 assert_eq!(invite.attendees(), [holder.email.as_str()]);
-                let feed = ticketing::upcoming(holder).await.unwrap().to_ics().unwrap();
+                let feed = Calendar::default()
+                    .events(ticketing::upcoming(holder).await.unwrap())
+                    .to_ics()
+                    .unwrap();
                 for ics in [invite.ics(), feed.as_str()] {
                     assert!(!ics.contains(other), "{ics}");
                     let calendar = laravel_calendar::parse(ics).unwrap();
@@ -288,14 +299,55 @@ async fn a_holder_sees_only_their_own_tickets_and_a_cancelled_order_reaches_each
             fake.assert_invited("cy@example.com", |invite| {
                 invite.attendees() == ["cy@example.com"]
             });
-            let order = laravel_ticketing::Order::find_or_fail(anns[0].order_id)
-                .await
-                .unwrap();
+            let order = Order::find_or_fail(anns[0].order_id).await.unwrap();
             order.cancel().await.unwrap();
             Outbox::publish().await.unwrap();
             fake.assert_cancelled("ann@example.com", |_| true)
                 .assert_cancelled("cy@example.com", |_| true)
                 .assert_not_cancelled("bo@example.com");
+        })
+        .await;
+}
+
+#[laravel::test]
+async fn every_server_names_an_entry_at_the_uid_domain_so_another_can_cancel_it() {
+    let cluster = cluster(1).await;
+    let servers = [0, 1].map(|_| {
+        cluster.instance(|builder| builder.with_env("CALENDAR_UID_DOMAIN", "tickets.acme.test"))
+    });
+    let (order, uid) = servers[0]
+        .scope(async || {
+            let (concert, ga) = concert(tomorrow()).await;
+            let ann = user("Ann").await;
+            let tickets = sell(&ga, &ann, 1).await;
+            let invite = ticketing::invite(&ann, &concert).await.unwrap().unwrap();
+            let public = ticketing::event(&concert).await.unwrap().unwrap();
+            let public =
+                laravel_calendar::parse(&Calendar::default().event(public).to_ics().unwrap())
+                    .unwrap();
+            assert_eq!(
+                public.events()[0].get("UID"),
+                Some(format!("ticketing-event-{}@tickets.acme.test", concert.id).as_str())
+            );
+            (tickets[0].order_id, invite.uid().to_owned())
+        })
+        .await;
+    assert!(uid.ends_with("-user-1@tickets.acme.test"), "{uid}");
+
+    servers[1]
+        .scope(async || {
+            let fake = mail::fake();
+            Outbox::publish().await.unwrap();
+            Order::find_or_fail(order)
+                .await
+                .unwrap()
+                .cancel()
+                .await
+                .unwrap();
+            Outbox::publish().await.unwrap();
+            fake.assert_cancelled("ann@example.com", |invite| {
+                invite.uid() == uid && invite.sequence() == 1
+            });
         })
         .await;
 }

@@ -1,15 +1,18 @@
-use laravel::container::Registrar;
+use laravel::config::{Config, Env};
+use laravel::container::{Container, Registrar};
 use laravel::foundation::ServiceProvider;
 use laravel::http::middleware::{CacheHeaders, ValidateSignature};
 
 use crate::CalendarFeed;
+use crate::config::{self, Settings};
 use crate::models::feed::{self, Feeds};
 
 laravel::db::migrations!(pub(crate) fn migrations = "database/migrations");
 
 /// Registers the package: its two tables (`calendar_feed_tokens`, `calendar_sequences`), the
 /// invite email's view (`calendar::invite`), and the private feed route
-/// (`/calendar/feeds/feed.ics?token=..`) for the models you name with [`feed`](Self::feed).
+/// (`/calendar/feeds/feed.ics?token=..`) for the models you name with [`feed`](Self::feed). In
+/// production, the application doesn't start until `APP_URL` is its public URL.
 ///
 /// ```no_run
 /// use laravel::Application;
@@ -79,6 +82,10 @@ impl CalendarServiceProvider {
 }
 
 impl ServiceProvider for CalendarServiceProvider {
+    fn config(&self, config: &mut Config, env: &Env) {
+        config.set(Settings::from_env(env));
+    }
+
     fn register(&self, app: &mut Registrar) {
         app.migrations().add(migrations());
         app.views()
@@ -99,5 +106,9 @@ impl ServiceProvider for CalendarServiceProvider {
                 .middleware(ValidateSignature)
                 .middleware(CacheHeaders::new().private().no_cache().etag());
         });
+    }
+
+    async fn boot(&self, app: &Container) -> laravel::Result<()> {
+        config::check_app_url(app.config())
     }
 }

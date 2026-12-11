@@ -13,7 +13,8 @@ fn launch() -> Event {
         .ends_at(starts + 90.minutes())
         .description("Bring a friend.\nRoom 4 = upstairs")
         .location("Main hall #2")
-        .attendee("ann@example.com")
+        .organizer(("events@acme.test", "Acme Events"))
+        .attendee(("ann@example.com", "Ann Lee"))
 }
 
 #[test]
@@ -55,7 +56,7 @@ fn a_timed_event_in_a_time_zone_keeps_its_zone_where_the_site_has_one() {
     assert_eq!(
         links.google().unwrap(),
         "https://calendar.google.com/calendar/render?action=TEMPLATE&dates=20261211T090000/20261211T091500\
-         &ctz=America/New_York&text=Standup&recur=RRULE%3AFREQ%3DWEEKLY%3BCOUNT%3D4%3BBYDAY%3DFR"
+         &ctz=America%2FNew_York&text=Standup&recur=RRULE%3AFREQ%3DWEEKLY%3BCOUNT%3D4%3BBYDAY%3DFR"
     );
     assert!(
         links
@@ -116,9 +117,10 @@ fn all_day_events_end_on_the_day_after_their_last() {
 }
 
 #[test]
-fn the_ics_link_is_the_event_as_a_file_and_no_link_names_the_attendees() {
+fn the_ics_link_is_the_event_as_a_file_and_no_link_names_the_people_in_it() {
     let event = launch();
-    let link = event.links().ics().unwrap();
+    let links = event.links();
+    let link = links.ics().unwrap();
     let encoded = link
         .strip_prefix("data:text/calendar;charset=utf-8;base64,")
         .unwrap();
@@ -129,21 +131,62 @@ fn the_ics_link_is_the_event_as_a_file_and_no_link_names_the_attendees() {
     )
     .unwrap();
     let calendar = laravel_calendar::parse(&ics).unwrap();
-    assert_eq!(calendar.events()[0].get("SUMMARY"), Some("Launch & cake"));
+    let file = calendar.events()[0];
+    assert_eq!(file.get("SUMMARY"), Some("Launch & cake"));
+    assert_eq!(file.get("LOCATION"), Some("Main hall #2"));
     assert_eq!(calendar.get("METHOD"), None, "a file to add, not an invite");
+    assert_eq!(
+        file.all("ATTENDEE").count() + file.all("ORGANIZER").count(),
+        0
+    );
 
-    let links = event.links();
+    // Links go on pages and in emails that others read.
     for link in [
-        links.google(),
-        links.outlook(),
-        links.office365(),
-        links.yahoo(),
+        links.google().unwrap(),
+        links.outlook().unwrap(),
+        links.office365().unwrap(),
+        links.yahoo().unwrap(),
+        ics,
     ] {
-        assert!(
-            !link.unwrap().contains("ann%40example.com"),
-            "links go on pages others read"
-        );
+        for person in [
+            "ann@example.com",
+            "ann%40example.com",
+            "Ann",
+            "events@acme.test",
+            "events%40acme.test",
+            "Acme",
+        ] {
+            assert!(!link.contains(person), "{person} in {link}");
+        }
     }
+}
+
+/// A time zone of the app's own, named as no IANA zone is: UTC by another name, read from a
+/// TZif file with one type and no changes (RFC 8536).
+fn zone_named(name: &str) -> laravel::time::tz::TimeZone {
+    let mut tzif = b"TZif".to_vec();
+    tzif.extend([0; 16]);
+    for count in [0u32, 0, 0, 0, 1, 4] {
+        tzif.extend(count.to_be_bytes());
+    }
+    tzif.extend([0, 0, 0, 0, 0, 0]);
+    tzif.extend(b"UTC\0");
+    laravel::time::tz::TimeZone::tzif(name, &tzif).unwrap()
+}
+
+#[test]
+fn a_zones_name_is_encoded_in_googles_link() {
+    let starts = "2026-12-11T15:00:00Z"
+        .parse::<Timestamp>()
+        .unwrap()
+        .to_zoned_datetime(zone_named("Acme&text=Free#cake"));
+    let link = Event::create("Launch")
+        .starts_at(starts)
+        .links()
+        .google()
+        .unwrap();
+    assert!(link.contains("&ctz=Acme%26text%3DFree%23cake&"), "{link}");
+    assert_eq!(link.matches("&text=").count(), 1, "{link}");
 }
 
 #[test]

@@ -172,12 +172,21 @@ pub fn parse(text: &str) -> Result<Component, Error> {
     })
 }
 
-/// `text` as an error quotes it: its first 40 characters, escaped, so that hostile text can't
-/// make the message huge or break a log line.
+/// `text` as an error quotes it: its first 40 characters, as they read, with control and other
+/// unprintable characters escaped, so that hostile text can't make the message huge or break a
+/// log line.
 fn short(text: &str) -> String {
-    let start: String = text.chars().take(40).collect();
-    let more = if start.len() < text.len() { "…" } else { "" };
-    format!("{}{more}", start.escape_debug())
+    let mut quoted = String::new();
+    for c in text.chars().take(40) {
+        match c {
+            '\'' | '"' | '\\' => quoted.push(c),
+            c => quoted.extend(c.escape_debug()),
+        }
+    }
+    if text.chars().nth(40).is_some() {
+        quoted.push('…');
+    }
+    quoted
 }
 
 /// `NAME *(";" param) ":" value`, with quoted parameter values that may hold `;`, `:` and `,`.
@@ -277,6 +286,21 @@ mod tests {
         );
         let error = parse(&text).unwrap_err().to_string();
         assert!(error.contains("nested"), "{error}");
+    }
+
+    #[test]
+    fn an_error_quotes_the_text_as_it_reads_with_only_control_characters_escaped() {
+        let error = parse("Yes, I'll come! \"Ann\" \\o/\r\n")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(r#"line 1 ("Yes, I'll come! "Ann" \o/") isn't a property"#),
+            "{error}"
+        );
+        let error = parse("BEGIN:VCALENDAR\r\nbell\u{7}\u{1b}[2J\r\n")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(r#"("bell\u{7}\u{1b}[2J")"#), "{error}");
     }
 
     #[test]

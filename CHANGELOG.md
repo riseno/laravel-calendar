@@ -36,3 +36,29 @@
 - `VTIMEZONE` lists changes up to 2100 at most, so an event that ends in the year 9999 no longer
   makes it 1.7 MB.
 - `Reply::attendee` lowercases ASCII letters only.
+
+### From the dogfood test
+
+- The `ticketing` feature is on laravel-ticketing 0.2, where an application on 0.2 couldn't build
+  with it.
+- `links().ics()` leaves out the organizer and the attendees, as the other links do.
+- `route.calendar(..)` starts no session and sets no cookie, also in the `web` group, where every
+  poll wrote a session row and two cookies.
+- `Event::uid_for(&model)` gives a row its uid, `booking-42@acme.test`, at `CALENDAR_UID_DOMAIN`
+  or else `APP_URL`'s host, where laravel-ticketing's uids and events without a uid now end too,
+  in place of `@laravel-calendar`.
+- Google links encode the zone's name in `ctz`, `stz` and `etz`.
+- A URL that isn't a web page is `Error::BadUrl` from `to_ics()`, invites, links and
+  `event.validate()`, where it was dropped without a word; a feed leaves out only that event's URL,
+  with a warning.
+- `event.validate()` checks an event before you save it. `EndsBeforeStart`, `MixedTimes`,
+  `BadRepeat` and `BadUrl` answer 422.
+- In production, the application doesn't start until `APP_URL` is its public URL.
+- `ticketing::upcoming` returns the entries, for a feed you name and fill with your own events too.
+- `InviteAssertions` also read the invites attached to a `Message`, and a failure points at the
+  test's line.
+- `Rsvp` is a model column, a form field and JSON as `accepted` and so on; `Rsvp::as_str` is gone.
+- Parse errors quote the line as it reads, escaping only control characters.
+- The README and docs/api.md say how a rotated `APP_KEY` keeps feed links working, what each link
+  does with a repeating event, that a public feed shows its events' attendees, how to look at an
+  invite before a real mailer, and that the invite's part is 7bit or quoted-printable.

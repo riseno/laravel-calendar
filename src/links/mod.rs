@@ -1,5 +1,5 @@
-//! Add-to-calendar links, in the formats spatie/calendar-links uses. Attendees stay out of them,
-//! as links go on pages and in emails that others can read.
+//! Add-to-calendar links, in the formats spatie/calendar-links uses. The organizer and the
+//! attendees stay out of them, as links go on pages and in emails that others can read.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -49,8 +49,8 @@ impl<'a> Links<'a> {
 
     fn span(&self) -> Result<Span<'a>, Error> {
         // The checks a file makes, so a link never says what a file would refuse.
-        Calendar::default().event(self.event.clone()).to_ics()?;
-        let starts = self.event.starts.as_ref().expect("checked by to_ics");
+        self.event.validate()?;
+        let starts = self.event.starts.as_ref().expect("checked by validate");
         let ends = self.event.ends.as_ref().unwrap_or(starts);
         Ok(match (starts, ends) {
             (EventTime::Date(first), EventTime::Date(last)) => {
@@ -85,9 +85,10 @@ impl<'a> Links<'a> {
                 (Some(start_zone), Some(end_zone)) => {
                     url.push_str(&format!("&dates={}/{}", local(starts), local(ends)));
                     if start_zone == end_zone {
-                        url.push_str(&format!("&ctz={start_zone}"));
+                        push(&mut url, "ctz", Some(start_zone));
                     } else {
-                        url.push_str(&format!("&stz={start_zone}&etz={end_zone}"));
+                        push(&mut url, "stz", Some(start_zone));
+                        push(&mut url, "etz", Some(end_zone));
                     }
                 }
                 _ => url.push_str(&format!(
@@ -200,8 +201,8 @@ impl<'a> Links<'a> {
     }
 
     /// The event as an `.ics` file in a `data:` URL, which a browser downloads and a calendar app
-    /// opens. Gmail and Outlook remove `data:` links from emails, so email an
-    /// [`Invite`](crate::Invite) instead.
+    /// opens, without its organizer and attendees. Gmail and Outlook remove `data:` links from
+    /// emails, so email an [`Invite`](crate::Invite) instead.
     ///
     /// ```
     /// use laravel::time::Timestamp;
@@ -216,7 +217,10 @@ impl<'a> Links<'a> {
     ///
     /// Fails as [`Calendar::to_ics`] does for the event.
     pub fn ics(&self) -> Result<String, Error> {
-        let ics = Calendar::default().event(self.event.clone()).to_ics()?;
+        let mut event = self.event.clone();
+        event.organizer = None;
+        event.attendees.clear();
+        let ics = Calendar::default().event(event).to_ics()?;
         Ok(format!(
             "data:text/calendar;charset=utf-8;base64,{}",
             STANDARD.encode(ics)

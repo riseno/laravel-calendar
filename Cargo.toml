@@ -25,7 +25,7 @@ ticketing = ["dep:laravel-ticketing"]
 
 [dependencies]
 laravel = { package = "laravel-rust", version = "=0.3.0", default-features = false, features = ["database"] }
-laravel-ticketing = { version = "0.1.1", default-features = false, optional = true }
+laravel-ticketing = { version = "0.2", default-features = false, optional = true }
 # The rest are already in laravel-rust's dependency tree: `sha2` and `hex` for feed tokens, UIDs
 # and sequence fingerprints, `base64` and `percent-encoding` for links.
 base64 = "0.23"

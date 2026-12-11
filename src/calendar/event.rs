@@ -1,4 +1,5 @@
 use laravel::mail::Address;
+use laravel::model::Model;
 use laravel::time::civil::{Date, Weekday};
 use laravel::time::{SignedDuration, Span, Timestamp, ZonedDateTime};
 
@@ -142,9 +143,9 @@ impl Event {
     }
 
     /// The event's identity in everyone's calendar, which must never change: updates and
-    /// cancellations find the event by it. Use something like the model's key at your domain,
-    /// such as `booking-42@acme.test`. Invites need one; feeds and links use a hash of the title
-    /// and start when it's missing.
+    /// cancellations find the event by it. For an event that is a row of yours, use
+    /// [`uid_for`](Self::uid_for). Invites need one; feeds and links use a hash of the title and
+    /// start at your domain when it's missing.
     ///
     /// ```
     /// let event = laravel_calendar::Event::create("Launch").uid("launch-2026@acme.test");
@@ -153,6 +154,26 @@ impl Event {
     pub fn uid(mut self, uid: impl Into<String>) -> Self {
         self.uid = Some(uid.into());
         self
+    }
+
+    /// The uid of the event that `model` is, from its morph name and key at your domain:
+    /// `booking-42@acme.test` for the booking 42. The domain is `CALENDAR_UID_DOMAIN`, or else
+    /// `APP_URL`'s host; changing it later makes every calendar that has the event keep a copy
+    /// that no update or cancellation reaches.
+    ///
+    /// ```no_run
+    /// # use laravel::time::Timestamp;
+    /// # #[laravel::model::model] pub struct Booking { pub id: i64, pub title: String, pub starts_at: Timestamp }
+    /// # fn example(booking: Booking) {
+    /// let event = laravel_calendar::Event::create(&booking.title)
+    ///     .uid_for(&booking)
+    ///     .starts_at(booking.starts_at);
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn uid_for<M: Model>(self, model: &M) -> Self {
+        let (morph, key) = (M::META.morph, M::META.key.get(model));
+        self.uid(format!("{morph}-{key}@{}", crate::config::uid_domain()))
     }
 
     /// When the event starts: a `Timestamp` (written in UTC), a `ZonedDateTime` (written in its
@@ -208,21 +229,16 @@ impl Event {
         self
     }
 
-    /// A page about the event (`URL`), such as the booking's. Only an `http://` or `https://` link
-    /// is kept, as calendars and the invite email make it clickable: anything else, such as a
-    /// `javascript:` URL, is left out.
+    /// A page about the event (`URL`), such as the booking's: an `http://` or `https://` link, as
+    /// calendars and the invite email make it clickable. Anything else, such as a `javascript:`
+    /// URL, is `Error::BadUrl`, and a feed leaves the URL out of that event.
     ///
     /// ```
     /// let event = laravel_calendar::Event::create("Launch").url("https://acme.test/launch");
     /// ```
     #[must_use]
     pub fn url(mut self, url: impl Into<String>) -> Self {
-        let url = url.into();
-        let web = ["http://", "https://"].iter().any(|scheme| {
-            url.get(..scheme.len())
-                .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
-        });
-        self.url = web.then_some(url);
+        self.url = Some(url.into());
         self
     }
 
@@ -341,6 +357,28 @@ impl Event {
         self
     }
 
+    /// Checks that calendars can read the event, as writing it does: a start, an end of the same
+    /// kind after it, a repeat on numbers calendars know, and a URL that's a web page. Check an
+    /// event built from a form before you save it; returned with `?`, each of these answers 422.
+    ///
+    /// ```
+    /// use laravel::time::{Timestamp, ToSpan};
+    /// use laravel_calendar::{Error, Event};
+    ///
+    /// let starts: Timestamp = "2026-12-11T15:00:00Z".parse()?;
+    /// let backwards = Event::create("Launch").starts_at(starts).ends_at(starts - 1.hour());
+    ///
+    /// assert_eq!(backwards.validate(), Err(Error::EndsBeforeStart { event: "Launch".into() }));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// The first thing calendars can't read, naming the event and what to change.
+    pub fn validate(&self) -> Result<(), crate::Error> {
+        crate::calendar::check(self)
+    }
+
     /// Add-to-calendar links for this event: Google, Outlook.com, Microsoft 365, Yahoo and an
     /// `.ics` file.
     ///
@@ -420,18 +458,38 @@ impl<T: Into<Address>> From<T> for Attendee {
     }
 }
 
-/// An attendee's answer to an invite (`PARTSTAT`).
+/// An attendee's answer to an invite (`PARTSTAT`). It's a model column, a form field and JSON as
+/// `needs_action` (the default), `accepted`, `declined` or `tentative`, so a reply's answer can be
+/// saved as it is.
 ///
-/// ```
+/// ```no_run
+/// use laravel::model::model;
 /// use laravel_calendar::Rsvp;
 ///
-/// assert_eq!(Rsvp::Accepted.as_str(), "ACCEPTED");
+/// #[model]
+/// pub struct Guest {
+///     pub id: i64,
+///     pub email: String,
+///     pub rsvp: Rsvp,
+/// }
 /// ```
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    Hash,
+    serde::Serialize,
+    serde::Deserialize,
+    laravel::Enum,
+)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Rsvp {
-    /// No answer yet.
+    /// No answer yet, the default.
+    #[default]
     NeedsAction,
     /// Yes.
     Accepted,
@@ -443,12 +501,7 @@ pub enum Rsvp {
 
 impl Rsvp {
     /// The `PARTSTAT` value.
-    ///
-    /// ```
-    /// assert_eq!(laravel_calendar::Rsvp::Tentative.as_str(), "TENTATIVE");
-    /// ```
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
+    pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::NeedsAction => "NEEDS-ACTION",
             Self::Accepted => "ACCEPTED",
