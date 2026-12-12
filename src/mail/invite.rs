@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use laravel::mail::{Address, Attachment, Mailable, Message};
 use laravel::view::{data, view};
 
@@ -81,7 +83,7 @@ impl Invite {
     /// Fails when the event has no uid, no attendees or no start, or when the database can't be
     /// reached. Without an organizer, the invite is from the application's mail sender.
     pub async fn request(event: &Event) -> laravel::Result<Self> {
-        Self::make(event.clone(), Method::Request).await
+        Self::one(event, Method::Request).await
     }
 
     /// The cancellation of `event` (`METHOD:CANCEL`, `STATUS:CANCELLED`), for the invites sent
@@ -101,35 +103,55 @@ impl Invite {
     ///
     /// Fails as [`request`](Self::request) does.
     pub async fn cancel(event: &Event) -> laravel::Result<Self> {
-        Self::make(event.clone().status(EventStatus::Cancelled), Method::Cancel).await
+        Self::one(event, Method::Cancel).await
     }
 
-    async fn make(mut event: Event, method: Method) -> laravel::Result<Self> {
-        let Some(uid) = event.uid.clone() else {
-            return Err(Error::NoUid { event: event.title }.into());
-        };
-        if event.attendees.is_empty() {
-            return Err(Error::NoAttendees { event: event.title }.into());
+    async fn one(event: &Event, method: Method) -> laravel::Result<Self> {
+        let mut invites = Self::make(vec![(event.clone(), method)]).await?;
+        Ok(invites.remove(0))
+    }
+
+    /// The invites to `events`, one per uid, with their sequence numbers from one transaction.
+    pub(crate) async fn make(events: Vec<(Event, Method)>) -> laravel::Result<Vec<Self>> {
+        let mut fingerprints = BTreeMap::new();
+        let mut made = Vec::with_capacity(events.len());
+        for (mut event, method) in events {
+            let Some(uid) = event.uid.clone() else {
+                return Err(Error::NoUid { event: event.title }.into());
+            };
+            if event.attendees.is_empty() {
+                return Err(Error::NoAttendees { event: event.title }.into());
+            }
+            if event.organizer.is_none() {
+                event.organizer = Some(laravel::config().mail.from.clone());
+            }
+            if method == Method::Cancel {
+                event = event.status(EventStatus::Cancelled);
+            }
+            fingerprints.insert(uid.clone(), calendar::fingerprint(&event)?);
+            made.push((uid, event, method));
         }
-        if event.organizer.is_none() {
-            event.organizer = Some(laravel::config().mail.from.clone());
-        }
-        let sequence = sequence::next(&uid, &calendar::fingerprint(&event)?).await?;
-        let itip = Itip {
-            method: method.as_str(),
-            stamp: laravel::now().timestamp(),
-            sequence,
-        };
-        let ics = Calendar::default()
-            .event(event.clone())
-            .render(Some(&itip))?;
-        Ok(Self {
-            event,
-            method,
-            sequence,
-            ics,
-            subject: None,
-        })
+        let sequences = sequence::next(fingerprints).await?;
+        made.into_iter()
+            .map(|(uid, event, method)| {
+                let sequence = sequences[&uid];
+                let itip = Itip {
+                    method: method.as_str(),
+                    stamp: laravel::now().timestamp(),
+                    sequence,
+                };
+                let ics = Calendar::default()
+                    .event(event.clone())
+                    .render(Some(&itip))?;
+                Ok(Self {
+                    event,
+                    method,
+                    sequence,
+                    ics,
+                    subject: None,
+                })
+            })
+            .collect()
     }
 
     /// Replaces the subject, which is `Invitation: {title} @ {when}` (`Updated invitation: ..`

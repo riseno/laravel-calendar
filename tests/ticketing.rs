@@ -5,7 +5,11 @@
 
 mod common;
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use common::{User, cluster};
+use laravel::db;
 use laravel::mail::{self, Message};
 use laravel::time::{Timestamp, ToSpan};
 use laravel_calendar::{Calendar, InviteAssertions, ticketing};
@@ -212,6 +216,57 @@ async fn the_ticket_email_carries_the_invite_and_changes_send_updates_and_cancel
             order.cancel().await.unwrap();
             Outbox::publish().await.unwrap();
             fake.assert_not_cancelled("cy@example.com");
+        })
+        .await;
+}
+
+#[laravel::test]
+async fn an_update_to_every_holder_takes_as_many_queries_for_five_holders_as_for_two() {
+    let cluster = cluster(1).await;
+    cluster
+        .on(0, async || {
+            let fake = mail::fake();
+            let queries = Arc::new(AtomicUsize::new(0));
+            let counter = Arc::clone(&queries);
+            db::listen(move |_| {
+                counter.fetch_add(1, Ordering::Relaxed);
+            });
+            let (mut concert, ga) = concert(tomorrow()).await;
+            let mut holders = 0;
+            let mut counts = Vec::new();
+            for (hours, total) in [(1, 2), (2, 5)] {
+                while holders < total {
+                    holders += 1;
+                    let holder = user(&format!("Holder{holders}")).await;
+                    sell(&ga, &holder, 2).await;
+                    ticketing::invite(&holder, &concert).await.unwrap();
+                }
+                concert
+                    .update()
+                    .starts_at(tomorrow() + hours.hours())
+                    .await
+                    .unwrap();
+                let before = queries.load(Ordering::Relaxed);
+                assert_eq!(
+                    ticketing::send_updates::<User>(&concert).await.unwrap(),
+                    total
+                );
+                counts.push(queries.load(Ordering::Relaxed) - before);
+            }
+            // The holders, which were invited, the event, its venue, the users, their tickets and
+            // the types; then the transaction with the sequences: begin, upsert, select, update
+            // and commit.
+            assert_eq!(counts, [12, 12], "queries for 2 and 5 holders");
+            fake.assert_invited("holder5@example.com", |invite| {
+                let entry = invite.calendar();
+                let entry = entry.events()[0];
+                invite.attendees() == ["holder5@example.com"]
+                    && invite.sequence() == 1
+                    && entry.get("DTSTART") == Some("20261212T210000Z")
+                    && entry
+                        .get("DESCRIPTION")
+                        .is_some_and(|text| text.starts_with("2 tickets:"))
+            });
         })
         .await;
 }

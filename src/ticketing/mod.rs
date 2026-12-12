@@ -4,7 +4,7 @@
 //! description lists the holder's tickets and seats, and its attendee is the holder. So four
 //! tickets are one entry, refunding one of them updates it, and refunding the last cancels it.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use laravel::container::Registrar;
 use laravel::db::{self, col};
@@ -18,7 +18,10 @@ use laravel_ticketing::{
 
 use crate::config::uid_domain;
 use crate::models::sequence;
-use crate::{Event, Invite};
+use crate::{Event, Invite, Method};
+
+/// How many holders' entries are read and sent at a time.
+const CHUNK: usize = 500;
 
 /// A ticketing event as a calendar event, for a public calendar of what's on: its name, start,
 /// end and venue. `None` for an event without a start.
@@ -157,18 +160,11 @@ pub async fn upcoming<U: HasTickets>(holder: &U) -> laravel::Result<Vec<Event>> 
 ///
 /// Fails when the database can't be read or written, or an email can't be queued.
 pub async fn send_updates<U: HasTickets>(show: &Show) -> laravel::Result<usize> {
-    let tickets = Ticket::query()
+    let holders = Ticket::query()
         .filter(Ticket::event_id.eq(show.id) & Ticket::status.eq(TicketStatus::Valid))
-        .get()
+        .pluck(Ticket::user_id)
         .await?;
-    let holders: BTreeSet<i64> = tickets.iter().filter_map(|ticket| ticket.user_id).collect();
-    let mut sent = 0;
-    for holder in holders {
-        if sync::<U>(show.id, holder, false).await? {
-            sent += 1;
-        }
-    }
-    Ok(sent)
+    sync::<U>(show.id, holders.into_iter().flatten(), false).await
 }
 
 /// Registers the listeners that update and cancel invited entries as tickets move and orders are
@@ -187,12 +183,9 @@ async fn transferred<U: HasTickets>(moved: Dispatched<TicketTransferred>) -> lar
         &moved.id,
         async || {
             let ticket = Ticket::find_or_fail(moved.ticket_id).await?;
-            let invited = match moved.from_user_id {
-                Some(from) => sync::<U>(ticket.event_id, from, false).await?,
-                None => false,
-            };
+            let invited = sync::<U>(ticket.event_id, moved.from_user_id, false).await? > 0;
             // The new holder gets an invite when the old one had one.
-            sync::<U>(ticket.event_id, moved.to_user_id, invited).await?;
+            sync::<U>(ticket.event_id, [moved.to_user_id], invited).await?;
             Ok(())
         },
     )
@@ -239,45 +232,91 @@ async fn sync_order<U: HasTickets>(order: i64) -> laravel::Result<()> {
 }
 
 async fn sync_holders<U: HasTickets>(tickets: &[Ticket]) -> laravel::Result<()> {
-    let holders: BTreeSet<(i64, i64)> = tickets
-        .iter()
-        .filter_map(|ticket| Some((ticket.event_id, ticket.user_id?)))
-        .collect();
-    for (show, holder) in holders {
-        sync::<U>(show, holder, false).await?;
+    let mut holders: BTreeMap<i64, BTreeSet<i64>> = BTreeMap::new();
+    for ticket in tickets {
+        if let Some(holder) = ticket.user_id {
+            holders.entry(ticket.event_id).or_default().insert(holder);
+        }
+    }
+    for (show, holders) in holders {
+        sync::<U>(show, holders, false).await?;
     }
     Ok(())
 }
 
-/// Sends the holder's entry as it is now: an update while they hold tickets, else a
-/// cancellation. Only for an entry that was invited before, or when `invite` says to start.
-/// Returns whether it sent one.
-async fn sync<U: HasTickets>(show: i64, holder: i64, invite: bool) -> laravel::Result<bool> {
-    if !invite && !sequence::exists(&uid(show, holder)).await? {
-        return Ok(false);
+/// Sends each holder's entry for `show` as it is now: an update while they hold tickets, else a
+/// cancellation. Only for entries that were invited before, or when `invite` says to start.
+/// Returns how many it sent. It reads and sends `CHUNK` holders at a time, so its queries don't
+/// grow with the holders.
+async fn sync<U: HasTickets>(
+    show: i64,
+    holders: impl IntoIterator<Item = i64>,
+    invite: bool,
+) -> laravel::Result<usize> {
+    let mut holders: Vec<i64> = holders
+        .into_iter()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    if !invite {
+        let mut invited = BTreeSet::new();
+        for chunk in holders.chunks(CHUNK) {
+            let uids = chunk.iter().map(|&holder| uid(show, holder)).collect();
+            invited.extend(sequence::invited(uids).await?);
+        }
+        holders.retain(|&holder| invited.contains(&uid(show, holder)));
     }
-    let user = db::table(U::META.table)
-        .filter(col(U::META.key.name()).eq(holder))
-        .first::<U>()
-        .await?;
-    let Some(user) = user else { return Ok(false) };
+    if holders.is_empty() {
+        return Ok(0);
+    }
     let Some(show) = Show::find(show).await? else {
-        return Ok(false);
+        return Ok(0);
     };
-    let Some(entry) = entry(&show, holder, user.ticketing_email()).await? else {
-        return Ok(false);
+    let Some(event) = event(&show).await? else {
+        return Ok(0);
     };
-    if entry.attendees.is_empty() {
-        return Ok(false);
+    let mut sent = 0;
+    for chunk in holders.chunks(CHUNK) {
+        let users = db::table(U::META.table)
+            .filter(col(U::META.key.name()).is_in(chunk))
+            .order_by(U::META.key.name())
+            .get::<U>()
+            .await?;
+        let tickets = holder_tickets(show.id, chunk).await?;
+        let types = ticket_types(&tickets).await?;
+        let mut held: BTreeMap<i64, Vec<Ticket>> = BTreeMap::new();
+        for ticket in tickets {
+            if let Some(holder) = ticket.user_id {
+                held.entry(holder).or_default().push(ticket);
+            }
+        }
+        let mut entries = Vec::new();
+        for user in users {
+            let holder = user.ticketing_id();
+            let holds = held.remove(&holder).unwrap_or_default();
+            let entry = describe(
+                event.clone(),
+                &show,
+                holder,
+                user.ticketing_email(),
+                &holds,
+                &types,
+            );
+            if !entry.attendees.is_empty() {
+                let method = if holds.is_empty() {
+                    Method::Cancel
+                } else {
+                    Method::Request
+                };
+                entries.push((entry, method));
+            }
+        }
+        for invite in Invite::make(entries).await? {
+            mail::queue(invite).await?;
+            sent += 1;
+        }
     }
-    let holds = holder_tickets(show.id, holder).await?;
-    let invite = if holds.is_empty() {
-        Invite::cancel(&entry).await?
-    } else {
-        Invite::request(&entry).await?
-    };
-    mail::queue(invite).await?;
-    Ok(true)
+    Ok(sent)
 }
 
 fn uid(show: i64, holder: i64) -> String {
@@ -291,11 +330,12 @@ async fn venue(show: &Show) -> laravel::Result<Option<String>> {
     Ok(Venue::find(id).await?.map(|venue| venue.name))
 }
 
-async fn holder_tickets(show: i64, holder: i64) -> laravel::Result<Vec<Ticket>> {
+/// The valid tickets of `holders` to `show`, in number order.
+async fn holder_tickets(show: i64, holders: &[i64]) -> laravel::Result<Vec<Ticket>> {
     Ticket::query()
         .filter(
             Ticket::event_id.eq(show)
-                & Ticket::user_id.eq(holder)
+                & Ticket::user_id.is_in(holders.iter().map(|&holder| Some(holder)))
                 & Ticket::status.eq(TicketStatus::Valid),
         )
         .order_by(Ticket::number)
@@ -303,25 +343,35 @@ async fn holder_tickets(show: i64, holder: i64) -> laravel::Result<Vec<Ticket>> 
         .await
 }
 
-/// The holder's entry for `show`: the event's times (or their tickets' time slot), the venue,
-/// and a line for each valid ticket.
+async fn ticket_types(tickets: &[Ticket]) -> laravel::Result<Vec<TicketType>> {
+    let ids: BTreeSet<i64> = tickets.iter().map(|ticket| ticket.ticket_type_id).collect();
+    TicketType::query()
+        .filter(TicketType::id.is_in(ids))
+        .get()
+        .await
+}
+
+/// The holder's entry for `show`, or `None` for an event without a start.
 async fn entry(show: &Show, holder: i64, email: Option<String>) -> laravel::Result<Option<Event>> {
-    let Some(mut event) = event(show).await? else {
+    let Some(event) = event(show).await? else {
         return Ok(None);
     };
+    let tickets = holder_tickets(show.id, &[holder]).await?;
+    let types = ticket_types(&tickets).await?;
+    Ok(Some(describe(event, show, holder, email, &tickets, &types)))
+}
+
+/// The holder's entry from the `show`'s `event`: its times (or their `tickets`' time slot), the
+/// venue, and a line for each valid ticket.
+fn describe(
+    mut event: Event,
+    show: &Show,
+    holder: i64,
+    email: Option<String>,
+    tickets: &[Ticket],
+    types: &[TicketType],
+) -> Event {
     event = event.uid(uid(show.id, holder));
-    let tickets = holder_tickets(show.id, holder).await?;
-    let types: Vec<TicketType> = TicketType::query()
-        .filter(
-            TicketType::id.is_in(
-                tickets
-                    .iter()
-                    .map(|ticket| ticket.ticket_type_id)
-                    .collect::<Vec<_>>(),
-            ),
-        )
-        .get()
-        .await?;
     let type_of = |ticket: &Ticket| types.iter().find(|kind| kind.id == ticket.ticket_type_id);
 
     // Timed entry (a museum's 10:00 slot): every ticket in the same slot moves the entry to it.
@@ -362,5 +412,5 @@ async fn entry(show: &Show, holder: i64, email: Option<String>) -> laravel::Resu
     if let Some(email) = email {
         event = event.attendee(email);
     }
-    Ok(Some(event))
+    event
 }

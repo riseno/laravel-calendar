@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased (0.1.1)
+
+- `ticketing::send_updates` and the ticketing listeners read the holders, their users, tickets
+  and ticket types 500 holders at a time, and number each batch's invites in one transaction: an
+  update to an event's 1,000 holders took 12,001 queries and now takes 21, and the queries no
+  longer grow with the holders.
+
 ## 0.1.0
 
 Calendars for Laravel Rust: iCalendar feeds people subscribe to, private signed feed links, email
