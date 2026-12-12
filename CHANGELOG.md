@@ -1,11 +1,14 @@
 # Changelog
 
-## Unreleased (0.1.1)
+## 0.1.1
+
+Released on 2026-12-12.
 
 - `ticketing::send_updates` and the ticketing listeners read the holders, their users, tickets
   and ticket types 500 holders at a time, and number each batch's invites in one transaction: an
   update to an event's 1,000 holders took 12,001 queries and now takes 21, and the queries no
-  longer grow with the holders.
+  longer grow with the holders. On MySQL, a stored invite uid that differs from the event's only in case or
+  accents no longer counts as already invited, as on PostgreSQL and SQLite.
 
 ## 0.1.0
 
