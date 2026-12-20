@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.0
+
+Released on 2026-12-20.
+
+- Moves to laravel-rust 0.4.0 (`=0.4.0`); the optional `ticketing` feature now uses
+  laravel-ticketing 0.3. laravel-calendar 0.1 is for laravel-rust 0.3.
+- No change to the crate's API, and nothing in the code needed changing.
+
 ## 0.1.1
 
 Released on 2026-12-12.

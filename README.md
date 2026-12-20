@@ -64,9 +64,11 @@ Every type, method, table and message is in the [reference](docs/api.md).
 
 ```toml
 [dependencies]
-laravel-calendar = "0.1"
-# laravel-calendar = { version = "0.1", features = ["ticketing"] }   # with laravel-ticketing 0.2
+laravel-calendar = "0.2"
+# laravel-calendar = { version = "0.2", features = ["ticketing"] }   # with laravel-ticketing 0.3
 ```
+
+laravel-calendar 0.2 is for laravel-rust 0.4; 0.1 is for laravel-rust 0.3.
 
 ```rust,no_run
 # use laravel::Application;
