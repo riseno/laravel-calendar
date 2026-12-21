@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.2.1
+
+Released on 2026-12-21.
 
 - `Event::next_after(timestamp)` is when an event next starts, for reminders, and
   `Event::occurrences_after(timestamp)` each start after it: daily to yearly repeats with
@@ -21,6 +23,9 @@
   a repeat every hour, `BYSETPOS` over several days, a floating time or an unknown zone.
 - On MySQL, servers making a user's first feed link at the same moment could deadlock and answer
   500; `calendar_feed_url()` now tries the insert again, in a transaction retried on deadlocks.
+
+Upgrading: no migrations. `Error` is `#[non_exhaustive]`, so the new `Unsupported` variant only
+matters to a `match` that lists every variant and answers 500 or 422 for the rest.
 
 ## 0.2.0
 
