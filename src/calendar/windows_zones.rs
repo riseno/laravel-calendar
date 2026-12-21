@@ -1,7 +1,8 @@
 //! Windows time zone names, as Outlook and Exchange write them in `TZID`, with the display name
 //! after its `(UTC+01:00)`, which Exchange 2010 writes instead, and the IANA zone each stands for.
 //! From CLDR's `windowsZones.xml` (territory `001`; type version 2021a; unicode-org/cldr `main` at
-//! `790c106bb0e4`, 2026-12-21), the display names from its comments.
+//! `790c106bb0e4`, 2026-12-21), the display names from its comments, and each zone under IANA's current
+//! name (`bcp47/timezone.xml`'s `iana`), as Linux servers without legacy tzdata know only those.
 
 pub(super) const WINDOWS_ZONES: &[(&str, &str, &str)] = &[
     ("Afghanistan Standard Time", "Kabul", "Asia/Kabul"),
@@ -19,7 +20,7 @@ pub(super) const WINDOWS_ZONES: &[(&str, &str, &str)] = &[
     (
         "Argentina Standard Time",
         "City of Buenos Aires",
-        "America/Buenos_Aires",
+        "America/Argentina/Buenos_Aires",
     ),
     (
         "Astrakhan Standard Time",
@@ -158,7 +159,7 @@ pub(super) const WINDOWS_ZONES: &[(&str, &str, &str)] = &[
     (
         "FLE Standard Time",
         "Helsinki, Kyiv, Riga, Sofia, Tallinn, Vilnius",
-        "Europe/Kiev",
+        "Europe/Kyiv",
     ),
     ("Georgian Standard Time", "Tbilisi", "Asia/Tbilisi"),
     (
@@ -166,7 +167,7 @@ pub(super) const WINDOWS_ZONES: &[(&str, &str, &str)] = &[
         "Dublin, Edinburgh, Lisbon, London",
         "Europe/London",
     ),
-    ("Greenland Standard Time", "Greenland", "America/Godthab"),
+    ("Greenland Standard Time", "Greenland", "America/Nuuk"),
     (
         "Greenwich Standard Time",
         "Monrovia, Reykjavik",
@@ -178,7 +179,7 @@ pub(super) const WINDOWS_ZONES: &[(&str, &str, &str)] = &[
     (
         "India Standard Time",
         "Chennai, Kolkata, Mumbai, New Delhi",
-        "Asia/Calcutta",
+        "Asia/Kolkata",
     ),
     ("Iran Standard Time", "Tehran", "Asia/Tehran"),
     ("Israel Standard Time", "Jerusalem", "Asia/Jerusalem"),
@@ -230,14 +231,14 @@ pub(super) const WINDOWS_ZONES: &[(&str, &str, &str)] = &[
         "Chihuahua, La Paz, Mazatlan",
         "America/Mazatlan",
     ),
-    ("Myanmar Standard Time", "Yangon (Rangoon)", "Asia/Rangoon"),
+    ("Myanmar Standard Time", "Yangon (Rangoon)", "Asia/Yangon"),
     (
         "N. Central Asia Standard Time",
         "Novosibirsk",
         "Asia/Novosibirsk",
     ),
     ("Namibia Standard Time", "Windhoek", "Africa/Windhoek"),
-    ("Nepal Standard Time", "Kathmandu", "Asia/Katmandu"),
+    ("Nepal Standard Time", "Kathmandu", "Asia/Kathmandu"),
     (
         "New Zealand Standard Time",
         "Auckland, Wellington",
@@ -360,7 +361,7 @@ pub(super) const WINDOWS_ZONES: &[(&str, &str, &str)] = &[
     (
         "US Eastern Standard Time",
         "Indiana (East)",
-        "America/Indianapolis",
+        "America/Indiana/Indianapolis",
     ),
     ("US Mountain Standard Time", "Arizona", "America/Phoenix"),
     ("UTC", "Coordinated Universal Time", "Etc/UTC"),

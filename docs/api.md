@@ -213,7 +213,10 @@ A `TZID` is looked up as an IANA name (also at the end of a globally unique one,
 `/mozilla.org/20050126_1/Europe/London`), then as a Windows name (`GMT Standard Time`), then as a
 Windows display name after its offset (`(UTC+00:00) Dublin, Edinburgh, Lisbon, London`, as
 Exchange 2010 writes it, with `UTC` or `GMT`). Windows names map to IANA's as CLDR's
-`windowsZones.xml` says (territory `001`, in `src/calendar/windows_zones.rs`).
+`windowsZones.xml` says (territory `001`, in `src/calendar/windows_zones.rs`), under IANA's current
+names (`Asia/Kolkata`, `Europe/Kyiv`). Jiff reads the server's time zone database, so an old IANA
+name in a `TZID` (`Asia/Calcutta`) needs its legacy names, which Debian and Ubuntu put in the
+`tzdata-legacy` package.
 
 `Error::Parse` is a value that isn't a date, time, duration or rule. `Error::Unsupported` is one an
 `Event` can't hold: a floating time, an unknown zone (`Customized Time Zone`), more than one
