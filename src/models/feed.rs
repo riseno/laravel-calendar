@@ -179,17 +179,22 @@ impl Owner {
             }
         }
         let token = laravel::str::random(40);
-        let now = laravel::now().timestamp();
-        db::table(TABLE)
-            .insert_or_ignore(values! {
-                owner_type: self.kind,
-                owner_id: &self.key,
-                token_hash: hash(&token),
-                token: crypt::encrypt_string(&token)?,
-                created_at: now,
-                updated_at: now,
-            })
-            .await?;
+        let (token_hash, encrypted) = (hash(&token), crypt::encrypt_string(&token)?);
+        // MySQL can deadlock servers inserting the same owner at once: the loser tries again.
+        db::transaction_with_attempts(5, async |_| {
+            let now = laravel::now().timestamp();
+            db::table(TABLE)
+                .insert_or_ignore(values! {
+                    owner_type: self.kind,
+                    owner_id: &self.key,
+                    token_hash: &token_hash,
+                    token: &encrypted,
+                    created_at: now,
+                    updated_at: now,
+                })
+                .await
+        })
+        .await?;
         // A request at the same moment may have made the owner's token first: theirs counts.
         let row = self
             .rows()

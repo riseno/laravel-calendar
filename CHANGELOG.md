@@ -16,6 +16,8 @@
   CLDR maps them to.
 - `Error::Unsupported` (422): text that is iCalendar but holds something an `Event` can't, such as
   a repeat every hour, `BYSETPOS` over several days, a floating time or an unknown zone.
+- On MySQL, servers making a user's first feed link at the same moment could deadlock and answer
+  500; `calendar_feed_url()` now tries the insert again, in a transaction retried on deadlocks.
 
 ## 0.2.0
 
