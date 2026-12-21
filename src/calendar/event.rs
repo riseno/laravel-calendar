@@ -1,6 +1,7 @@
 use laravel::mail::Address;
 use laravel::model::Model;
 use laravel::time::civil::{Date, Weekday};
+use laravel::time::tz::TimeZone;
 use laravel::time::{SignedDuration, Span, Timestamp, ZonedDateTime};
 
 /// When an event starts or ends: an instant written in UTC, a time in a time zone, or a whole
@@ -62,9 +63,7 @@ impl EventTime {
     pub(crate) fn local(&self) -> ZonedDateTime {
         match self {
             Self::Zoned(at) if self.zone().is_some() => at.clone(),
-            _ => self
-                .timestamp()
-                .to_zoned_datetime(laravel::time::tz::TimeZone::UTC),
+            _ => self.timestamp().to_zoned_datetime(TimeZone::UTC),
         }
     }
 
@@ -74,7 +73,7 @@ impl EventTime {
             Self::Utc(at) => *at,
             Self::Zoned(at) => at.timestamp(),
             Self::Date(day) => day
-                .to_zoned_datetime(laravel::time::tz::TimeZone::UTC)
+                .to_zoned_datetime(TimeZone::UTC)
                 .map_or(Timestamp::UNIX_EPOCH, |at| at.timestamp()),
         }
     }
@@ -102,6 +101,7 @@ pub struct Event {
     pub(crate) title: String,
     pub(crate) starts: Option<EventTime>,
     pub(crate) ends: Option<EventTime>,
+    pub(crate) day_zone: Option<TimeZone>,
     pub(crate) location: Option<String>,
     pub(crate) description: Option<String>,
     pub(crate) url: Option<String>,
@@ -128,6 +128,7 @@ impl Event {
             title: title.into(),
             starts: None,
             ends: None,
+            day_zone: None,
             location: None,
             description: None,
             url: None,
@@ -204,6 +205,33 @@ impl Event {
     #[must_use]
     pub fn ends_at(mut self, at: impl Into<EventTime>) -> Self {
         self.ends = Some(at.into());
+        self
+    }
+
+    /// The zone an all-day event's days are in, such as the family's, for
+    /// [`next_after`](Self::next_after) and [`occurrences_after`](Self::occurrences_after): each
+    /// day starts at midnight there, as the clocks there go, instead of at midnight UTC. A calendar
+    /// file and a link have no zone for a day, so they're unchanged; a timed event's start already
+    /// has its zone, and this leaves it alone.
+    ///
+    /// ```
+    /// use laravel::time::civil::date;
+    /// use laravel::time::tz::TimeZone;
+    /// use laravel::time::Timestamp;
+    /// use laravel_calendar::{Event, Repeat};
+    ///
+    /// let bins = Event::create("Bins out")
+    ///     .starts_at(date(2027, 1, 14))
+    ///     .all_day_in(TimeZone::get("America/New_York")?)
+    ///     .repeat(Repeat::weekly());
+    ///
+    /// let now: Timestamp = "2027-01-14T03:00:00Z".parse()?;   // Wednesday 22:00 in New York
+    /// assert_eq!(bins.next_after(now), Some("2027-01-14T05:00:00Z".parse()?));   // Thursday 00:00 EST
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn all_day_in(mut self, zone: TimeZone) -> Self {
+        self.day_zone = Some(zone);
         self
     }
 
@@ -407,8 +435,8 @@ impl Event {
     /// (02:30 BST), as RFC 5545 reads it, so that day keeps its occurrence; a time that happens
     /// twice when they go back is the first. A `Timestamp` start repeats in UTC.
     ///
-    /// An all-day event has no zone, so its days start at midnight UTC. For midnight in someone's
-    /// zone, start the event at 00:00 in that zone (`date.to_zoned_datetime(tz)?`).
+    /// An all-day event's days start at midnight UTC, or at midnight in the zone
+    /// [`all_day_in`](Self::all_day_in) gives them.
     #[must_use]
     pub fn next_after(&self, after: Timestamp) -> Option<Timestamp> {
         self.occurrences_after(after).next()

@@ -7,8 +7,11 @@
   `every`, `on`, `on_the`, `on_day`, `in_month`, `times`, `until` and `except`, as RFC 5545
   counts them. A zoned event keeps its time on the clock across daylight saving; a time the
   clocks skip takes the offset from before the change (02:30 on the morning New York springs
-  forward is 03:30 EDT), as RFC 5545 §3.3.5 reads it. An all-day event's days start at midnight
-  UTC. A repeat that started years ago starts near the time asked about.
+  forward is 03:30 EDT), as RFC 5545 §3.3.5 reads it. A repeat that started years ago starts near
+  the time asked about.
+- `Event::all_day_in(zone)`: an all-day event's days start at midnight in that zone, such as a
+  family's, as its clocks go, instead of at midnight UTC, for `next_after` and
+  `occurrences_after`. Calendar files and links are unchanged, as a date has no zone there.
 - `Component::starts_at()`, `ends_at()`, `repeat()` and `except()` read an event's `DTSTART`,
   `DTEND` or `DURATION`, `RRULE` and `EXDATE` back into what `Event` takes, such as an invite
   from Google Calendar, Outlook or Apple Calendar. Outlook's Windows zone names (`GMT Standard

@@ -39,6 +39,7 @@ sends, and how to check it in real calendar apps.
 | `.uid(uid)` | `UID`; without it, `{hash of title and start}@{domain}` (invites need one) |
 | `.uid_for(&model)` | `UID:{morph name}-{key}@{domain}`, such as `booking-42@acme.test` |
 | `.starts_at(at)`, `.ends_at(at)` | `DTSTART`, `DTEND`; see [times](#times-repeats-attendees) |
+| `.all_day_in(zone)` | Nothing in the file: the `TimeZone` an all-day event's days are in, for `next_after` and `occurrences_after` (midnight there, not UTC); a timed start keeps its own |
 | `.location(text)` | `LOCATION` |
 | `.description(text)` | `DESCRIPTION` |
 | `.url(url)` | `URL`: an `http://` or `https://` link, else `Error::BadUrl` |
@@ -103,8 +104,11 @@ written in: its IANA zone, or UTC for a `Timestamp`, a fixed offset or a day.
   before the change (§3.3.5; Jiff's `Compatible`, which the `rrule` crate agrees with), so 02:30
   on the morning New York springs forward is 03:30 EDT and the day keeps its occurrence, where
   §3.3.10 would drop it. A time that happens twice is the first.
-- An all-day event's days start at midnight UTC. For midnight in a family's zone, start the event
-  at 00:00 in that zone.
+- An all-day event's days start at midnight UTC, or at midnight in the zone `.all_day_in(zone)`
+  gives them, as its clocks go: midnight GMT then BST in London, EST then EDT in New York. On a
+  day whose midnight the clocks skip (Santiago on 2027-09-05) it starts at 01:00, by the same
+  rule as any time in a gap, and on one where midnight happens twice (Havana on 2027-11-07) at the
+  first. Its `except` days and an `until` date are days in that zone too.
 - `None` (an empty iterator) for an event `validate` refuses, and for a rule that picks no day in
   the 400 years after which the calendar repeats, such as `daily().in_month(2).on_day(30)`.
 - A repeat with no `times` starts a period before the one `after` falls in, so a daily repeat

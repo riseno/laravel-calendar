@@ -176,8 +176,27 @@ let next_four: Vec<Timestamp> = standup.occurrences_after(now).take(4).collect()
   waits for a leap year.
 - `None` once the repeat is over (`.times(..)` or `.until(..)`), for a one-off that has started,
   and for an event that `validate()` refuses. A repeat that started years ago starts near `now`.
-- An all-day event has no zone, so its days start at midnight UTC. For midnight in a family's
-  zone, start the event at 00:00 in that zone.
+- An all-day event's days start at midnight UTC, as a date has no zone. Give them the family's
+  with `.all_day_in(zone)`, and they start at midnight there, as its clocks go:
+
+  ```rust
+  # use laravel::time::civil::date;
+  # use laravel::time::Timestamp;
+  # use laravel_calendar::{Event, Repeat};
+  use laravel::time::tz::TimeZone;
+
+  let bins = Event::create("Bins out")
+      .starts_at(date(2027, 3, 4))
+      .all_day_in(TimeZone::get("America/New_York")?)
+      .repeat(Repeat::weekly());
+
+  let now: Timestamp = "2027-03-11T12:00:00Z".parse()?;
+  assert_eq!(bins.next_after(now), Some("2027-03-18T04:00:00Z".parse()?));   // Thursday 00:00 EDT
+  # Ok::<(), Box<dyn std::error::Error>>(())
+  ```
+
+  The zone is only for `next_after` and `occurrences_after`: a calendar file and a link have no
+  zone for a day, and a timed event's start has its own.
 
 ## Add-to-calendar links
 

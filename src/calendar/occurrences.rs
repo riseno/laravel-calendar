@@ -2,34 +2,28 @@
 
 use std::vec;
 
-use laravel::time::civil::{Date, DateTime, Weekday};
+use laravel::time::civil::{Date, DateTime, Time, Weekday};
 use laravel::time::tz::TimeZone;
 use laravel::time::{Span, Timestamp};
 
 use super::event::RepeatEnd;
-use super::{Event, EventTime, Repeat, check, like, until_at};
+use super::{Event, EventTime, check, like, until_at};
 
 /// The event's starts after `after`, in order, without its exceptions; none for an event that
 /// can't be written.
 pub(crate) fn after(event: &Event, after: Timestamp) -> impl Iterator<Item = Timestamp> {
     let starts = event.starts.as_ref().filter(|_| check(event).is_ok());
-    let except: Vec<Timestamp> = starts.map_or_else(Vec::new, |starts| {
-        event
-            .except
-            .iter()
-            .map(|at| like(starts, at).timestamp())
-            .collect()
-    });
     starts
-        .map(|starts| Series::new(starts, event.repeat.as_ref(), after))
+        .map(|starts| Series::new(event, starts, after))
         .into_iter()
         .flatten()
-        .filter(move |at| *at > after && !except.contains(at))
+        .filter(move |at| *at > after)
 }
 
-/// Every start of a series, worked out on the wall clock of the zone the event is written in (UTC
-/// for an instant or a day) and turned into instants with Jiff's `Compatible` rule: a time in a
-/// gap takes the offset before it, and a time that happens twice is the first (§3.3.5).
+/// Every start of a series but its exceptions, worked out on the wall clock of the zone the event
+/// is written in (UTC for an instant, and for a day unless `all_day_in` gave it a zone) and
+/// turned into instants with Jiff's `Compatible` rule: a time in a gap takes the offset before
+/// it, and a time that happens twice is the first (§3.3.5).
 struct Series {
     tz: TimeZone,
     first: DateTime,
@@ -38,6 +32,7 @@ struct Series {
     month: Option<i8>,
     month_day: Option<i8>,
     weekdays: Vec<(i8, Weekday)>,
+    except: Vec<Timestamp>,
     until: Option<Timestamp>,
     times: Option<u32>,
     count: u32,
@@ -50,17 +45,23 @@ struct Series {
 }
 
 impl Series {
-    fn new(starts: &EventTime, repeat: Option<&Repeat>, after: Timestamp) -> Self {
-        let local = starts.local();
-        let first = local.datetime();
+    fn new(event: &Event, starts: &EventTime, after: Timestamp) -> Self {
+        let (tz, first) = match (starts, &event.day_zone) {
+            (EventTime::Date(day), Some(zone)) => (zone.clone(), day.to_datetime(Time::midnight())),
+            _ => {
+                let local = starts.local();
+                (local.time_zone().clone(), local.datetime())
+            }
+        };
         let mut series = Self {
-            tz: local.time_zone().clone(),
+            tz,
             first,
             frequency: "",
             interval: 1,
             month: None,
             month_day: None,
             weekdays: Vec::new(),
+            except: Vec::new(),
             until: None,
             times: None,
             count: 0,
@@ -69,7 +70,12 @@ impl Series {
             // A one-off starts once.
             days: vec![first.date()].into_iter(),
         };
-        let Some(repeat) = repeat else {
+        series.except = event
+            .except
+            .iter()
+            .filter_map(|at| series.instant(&like(starts, at)))
+            .collect();
+        let Some(repeat) = &event.repeat else {
             return series;
         };
         let day = first.date();
@@ -93,7 +99,7 @@ impl Series {
         match &repeat.end {
             Some(RepeatEnd::Times(n)) => series.times = Some(*n),
             Some(RepeatEnd::Until(until)) => {
-                series.until = Some(until_at(starts, until).timestamp())
+                series.until = series.instant(&until_at(starts, until))
             }
             None => {}
         }
@@ -107,6 +113,18 @@ impl Series {
         series.period = Some(period.max(0));
         series.days = Vec::new().into_iter();
         series
+    }
+
+    /// `at` on the series' clock: a day starts at the start's time of day, midnight for an all-day
+    /// event.
+    fn instant(&self, at: &EventTime) -> Option<Timestamp> {
+        match at {
+            EventTime::Date(day) => self
+                .tz
+                .to_timestamp(day.to_datetime(self.first.time()))
+                .ok(),
+            at => Some(at.timestamp()),
+        }
     }
 
     /// The period that `at` falls in.
@@ -211,10 +229,7 @@ impl Iterator for Series {
     fn next(&mut self) -> Option<Timestamp> {
         loop {
             if let Some(day) = self.days.next() {
-                let at = self
-                    .tz
-                    .to_timestamp(day.to_datetime(self.first.time()))
-                    .ok()?;
+                let at = self.instant(&EventTime::Date(day))?;
                 let over = self.until.is_some_and(|until| at > until)
                     || self.times.is_some_and(|times| self.count >= times);
                 if over {
@@ -222,6 +237,10 @@ impl Iterator for Series {
                     return None;
                 }
                 self.count += 1;
+                // Left out, but counted (§3.8.5.1).
+                if self.except.contains(&at) {
+                    continue;
+                }
                 return Some(at);
             }
             let Some((period, days)) = self
