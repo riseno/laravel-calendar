@@ -137,7 +137,15 @@ let ics: String = calendar.to_ics()?;
   `VTIMEZONE` for Outlook), a `civil::Date` as a whole day. With dates, `ends_at` is the last day.
 - **Repeats**: `Repeat::daily()`, `weekly()`, `monthly()`, `yearly()`, with `.every(2)`,
   `.times(10)` or `.until(..)`, `.on([..])`, `.on_the(-1, Weekday::Friday)`, `.on_day(15)` and
-  `.in_month(3)`; `.except(..)` leaves an occurrence out.
+  `.in_month(3)`; `.except(..)` leaves an occurrence out. A `Repeat` reads back with
+  `frequency()`, `interval()`, `count()`, `until_at()`, `days()`, `month_day()` and `month()`, such as
+  one from `component.repeat()?`:
+
+  ```rust
+  # use laravel_calendar::{Frequency, Repeat};
+  let repeat = Repeat::weekly().every(2).times(10);
+  assert_eq!((repeat.frequency(), repeat.interval(), repeat.count()), (Frequency::Weekly, 2, Some(10)));
+  ```
 - **Text** is escaped and folded as RFC 5545 says, so a title can hold any characters: a line break
   in it stays in its value and can't start another property.
 - **Errors** name the event and what to change: an event without a start, one that ends before it

@@ -336,3 +336,45 @@ fn a_time_it_cant_place_says_why() {
         .unwrap_err();
     assert!(error.to_string().contains("isn't a rule"), "{error}");
 }
+
+#[test]
+fn a_repeat_reads_back_as_built_and_as_parsed() {
+    use laravel::time::civil::Weekday;
+    use laravel_calendar::{Frequency, Repeat};
+
+    let built = Repeat::monthly()
+        .every(2)
+        .on_the(-1, Weekday::Friday)
+        .on([Weekday::Monday])
+        .times(6);
+    assert_eq!(built.frequency(), Frequency::Monthly);
+    assert_eq!(built.interval(), 2);
+    assert_eq!(built.count(), Some(6));
+    assert_eq!(built.until_at(), None);
+    assert_eq!(built.days(), [(-1, Weekday::Friday), (0, Weekday::Monday)]);
+    assert_eq!((built.month_day(), built.month()), (None, None));
+
+    let until = Repeat::yearly()
+        .in_month(11)
+        .on_day(25)
+        .until(date(2030, 1, 1));
+    assert_eq!((until.month(), until.month_day()), (Some(11), Some(25)));
+    assert_eq!(until.until_at(), Some(date(2030, 1, 1).into()));
+    assert_eq!(until.count(), None);
+
+    let ics = "BEGIN:VEVENT\r\nDTSTART:20261207T100000Z\r\nRRULE:FREQ=WEEKLY;INTERVAL=2;COUNT=10;BYDAY=MO,WE\r\nEND:VEVENT\r\n";
+    let parsed = parse(ics)
+        .expect("iCalendar")
+        .repeat()
+        .expect("a repeat")
+        .expect("one");
+    assert_eq!(parsed.frequency(), Frequency::Weekly);
+    assert_eq!((parsed.interval(), parsed.count()), (2, Some(10)));
+    assert_eq!(
+        parsed,
+        Repeat::weekly()
+            .every(2)
+            .times(10)
+            .on([Weekday::Monday, Weekday::Wednesday])
+    );
+}

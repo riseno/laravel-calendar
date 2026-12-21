@@ -18,7 +18,7 @@ mod read;
 mod timezone;
 mod windows_zones;
 
-pub use event::{Attendee, Event, EventStatus, EventTime, Repeat, Rsvp};
+pub use event::{Attendee, Event, EventStatus, EventTime, Frequency, Repeat, Rsvp};
 pub use parse::{Component, Property, parse};
 
 use event::{RepeatEnd, to_duration, weekday};

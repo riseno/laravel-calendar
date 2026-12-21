@@ -629,6 +629,19 @@ impl EventStatus {
     }
 }
 
+/// How often a [`Repeat`] repeats.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Frequency {
+    /// `FREQ=DAILY`.
+    Daily,
+    /// `FREQ=WEEKLY`.
+    Weekly,
+    /// `FREQ=MONTHLY`.
+    Monthly,
+    /// `FREQ=YEARLY`.
+    Yearly,
+}
+
 /// How an event repeats (`RRULE`): every day, week, month or year, on some days, until a date or
 /// for a number of times.
 ///
@@ -641,7 +654,7 @@ impl EventStatus {
 /// let last_friday = Repeat::monthly().on_the(-1, Weekday::Friday);
 /// let birthday = Repeat::yearly();
 /// ```
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Repeat {
     pub(crate) frequency: &'static str,
     pub(crate) interval: u32,
@@ -651,7 +664,7 @@ pub struct Repeat {
     pub(crate) month: Option<i8>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum RepeatEnd {
     Times(u32),
     Until(EventTime),
@@ -796,6 +809,67 @@ impl Repeat {
     pub const fn in_month(mut self, month: i8) -> Self {
         self.month = Some(month);
         self
+    }
+
+    /// Days, weeks, months or years: the constructor it was made with.
+    ///
+    /// ```
+    /// use laravel_calendar::{Frequency, Repeat};
+    ///
+    /// assert_eq!(Repeat::weekly().every(2).frequency(), Frequency::Weekly);
+    /// assert_eq!(Repeat::weekly().every(2).interval(), 2);
+    /// ```
+    #[must_use]
+    pub fn frequency(&self) -> Frequency {
+        match self.frequency {
+            "DAILY" => Frequency::Daily,
+            "WEEKLY" => Frequency::Weekly,
+            "MONTHLY" => Frequency::Monthly,
+            _ => Frequency::Yearly,
+        }
+    }
+
+    /// The `n` of [`every`](Self::every), 1 unless set.
+    #[must_use]
+    pub const fn interval(&self) -> u32 {
+        self.interval
+    }
+
+    /// The `n` of [`times`](Self::times), if the repeat ends by count.
+    #[must_use]
+    pub const fn count(&self) -> Option<u32> {
+        match self.end {
+            Some(RepeatEnd::Times(n)) => Some(n),
+            _ => None,
+        }
+    }
+
+    /// What [`until`](Self::until) was given, if the repeat ends by date.
+    #[must_use]
+    pub fn until_at(&self) -> Option<EventTime> {
+        match &self.end {
+            Some(RepeatEnd::Until(at)) => Some(at.clone()),
+            _ => None,
+        }
+    }
+
+    /// The weekdays of [`on`](Self::on) and [`on_the`](Self::on_the), in order, as `(nth, day)`;
+    /// `nth` is 0 for every such weekday.
+    #[must_use]
+    pub fn days(&self) -> &[(i8, Weekday)] {
+        &self.days
+    }
+
+    /// What [`on_day`](Self::on_day) was given.
+    #[must_use]
+    pub const fn month_day(&self) -> Option<i8> {
+        self.month_day
+    }
+
+    /// What [`in_month`](Self::in_month) was given.
+    #[must_use]
+    pub const fn month(&self) -> Option<i8> {
+        self.month
     }
 }
 

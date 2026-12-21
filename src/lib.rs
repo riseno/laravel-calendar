@@ -12,7 +12,8 @@ mod service_provider;
 pub mod ticketing;
 
 pub use calendar::{
-    Attendee, Calendar, Component, Event, EventStatus, EventTime, Property, Repeat, Rsvp, parse,
+    Attendee, Calendar, Component, Event, EventStatus, EventTime, Frequency, Property, Repeat,
+    Rsvp, parse,
 };
 pub use error::Error;
 pub use http::{CalendarRoutes, FeedUrl};

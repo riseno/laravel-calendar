@@ -81,6 +81,18 @@ Addresses are anything that becomes a `laravel::mail::Address`: `"ann@example.co
 `UNTIL` is a date for an all-day event and a UTC time otherwise; a date given to a timed event
 means the end of that day in the start's zone, so that day's occurrence is kept.
 
+A `Repeat` reads back, as built or as `Component::repeat()` parsed it (`Repeat` is `PartialEq`):
+
+| `repeat.` | Returns |
+| --- | --- |
+| `frequency()` | `Frequency`: `Daily`, `Weekly`, `Monthly`, `Yearly` |
+| `interval()` | `u32`, 1 unless `every(n)` |
+| `count()` | `Option<u32>`, the `times(n)` |
+| `until_at()` | `Option<EventTime>`, the `until(at)` |
+| `days()` | `&[(i8, Weekday)]`, `on` as `(0, day)` and `on_the(nth, day)` as `(nth, day)` |
+| `month_day()` | `Option<i8>`, the `on_day(n)` |
+| `month()` | `Option<i8>`, the `in_month(n)` |
+
 `Attendee::new(address)`, `.optional()` (`ROLE=OPT-PARTICIPANT`), `.answered(Rsvp)` (`PARTSTAT`;
 `RSVP=TRUE` only while it's `NeedsAction`). `Rsvp`: `NeedsAction`, `Accepted`, `Declined`,
 `Tentative`, a `laravel::Enum`: a model column, a form field and JSON hold `needs_action` (the default),

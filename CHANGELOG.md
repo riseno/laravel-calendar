@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- `Repeat` reads back: `frequency()` (the new `Frequency`), `interval()`, `count()`, `until_at()`,
+  `days()`, `month_day()` and `month()`, for an app mapping a rule from `Component::repeat()` to its
+  own setting (`until_at`, as `until` is the builder). `Repeat` is now `PartialEq`.
+
 ## 0.2.1
 
 Released on 2026-12-21.
