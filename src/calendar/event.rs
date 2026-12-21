@@ -379,6 +379,60 @@ impl Event {
         crate::calendar::check(self)
     }
 
+    /// When the event next starts after `after` (strictly): its start, or the first occurrence of
+    /// its repeat after it, leaving out the [`except`](Self::except) days. `None` once a repeat is
+    /// over (its `times` or `until`), for a one-off that has started, and for an event that
+    /// [`validate`](Self::validate) refuses. For reminders:
+    ///
+    /// ```
+    /// use laravel::time::{Timestamp, ZonedDateTime};
+    /// use laravel_calendar::{Event, Repeat};
+    ///
+    /// let nine_in_london: ZonedDateTime = "2026-12-07T09:00[Europe/London]".parse()?;
+    /// let standup = Event::create("Standup").starts_at(&nine_in_london).repeat(Repeat::weekly());
+    ///
+    /// let now: Timestamp = "2027-04-01T12:00:00Z".parse()?;
+    /// let next: Timestamp = "2027-04-05T08:00:00Z".parse()?;   // Monday 09:00 BST
+    /// assert_eq!(standup.next_after(now), Some(next));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// The start is the first occurrence, then the repeat counts as RFC 5545 does: `times` counts
+    /// the `except` days too, and dates that don't exist are skipped (`Repeat::monthly()` from the
+    /// 31st skips shorter months; from February 29, `Repeat::yearly()` waits for a leap year).
+    ///
+    /// A zoned event keeps its time on the clock across daylight saving changes: 09:00 in
+    /// `Europe/London` is 09:00 GMT in winter and 09:00 BST in summer. A time the clocks skip, such
+    /// as 01:30 on the day they go forward, is read with the offset from before the change
+    /// (02:30 BST), as RFC 5545 reads it, so that day keeps its occurrence; a time that happens
+    /// twice when they go back is the first. A `Timestamp` start repeats in UTC.
+    ///
+    /// An all-day event has no zone, so its days start at midnight UTC. For midnight in someone's
+    /// zone, start the event at 00:00 in that zone (`date.to_zoned_datetime(tz)?`).
+    #[must_use]
+    pub fn next_after(&self, after: Timestamp) -> Option<Timestamp> {
+        self.occurrences_after(after).next()
+    }
+
+    /// Every start after `after`, in order, as [`next_after`](Self::next_after) finds the first:
+    /// endless for a repeat without `times` or `until`, so take what you need. A long-running repeat
+    /// starts near `after`, without going through the years before it.
+    ///
+    /// ```
+    /// use laravel::time::Timestamp;
+    /// use laravel_calendar::{Event, Repeat};
+    ///
+    /// let starts: Timestamp = "2026-12-11T15:00:00Z".parse()?;
+    /// let retro = Event::create("Retro").starts_at(starts).repeat(Repeat::weekly().every(2));
+    ///
+    /// let next_three: Vec<Timestamp> = retro.occurrences_after(starts).take(3).collect();
+    /// assert_eq!(next_three[0], "2026-12-25T15:00:00Z".parse()?);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn occurrences_after(&self, after: Timestamp) -> impl Iterator<Item = Timestamp> {
+        super::occurrences::after(self, after)
+    }
+
     /// Add-to-calendar links for this event: Google, Outlook.com, Microsoft 365, Yahoo and an
     /// `.ics` file.
     ///

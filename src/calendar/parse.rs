@@ -175,7 +175,7 @@ pub fn parse(text: &str) -> Result<Component, Error> {
 /// `text` as an error quotes it: its first 40 characters, as they read, with control and other
 /// unprintable characters escaped, so that hostile text can't make the message huge or break a
 /// log line.
-fn short(text: &str) -> String {
+pub(super) fn short(text: &str) -> String {
     let mut quoted = String::new();
     for c in text.chars().take(40) {
         match c {

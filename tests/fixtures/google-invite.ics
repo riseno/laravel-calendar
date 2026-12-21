@@ -1,0 +1,58 @@
+BEGIN:VCALENDAR
+PRODID:-//Google Inc//Google Calendar 70.9054//EN
+VERSION:2.0
+CALSCALE:GREGORIAN
+METHOD:REQUEST
+BEGIN:VTIMEZONE
+TZID:Europe/London
+X-LIC-LOCATION:Europe/London
+BEGIN:DAYLIGHT
+TZOFFSETFROM:+0000
+TZOFFSETTO:+0100
+TZNAME:BST
+DTSTART:19700329T010000
+RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU
+END:DAYLIGHT
+BEGIN:STANDARD
+TZOFFSETFROM:+0100
+TZOFFSETTO:+0000
+TZNAME:GMT
+DTSTART:19701025T020000
+RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU
+END:STANDARD
+END:VTIMEZONE
+BEGIN:VEVENT
+DTSTART;TZID=Europe/London:20270112T170000
+DTEND;TZID=Europe/London:20270112T174500
+RRULE:FREQ=WEEKLY;BYDAY=TU
+EXDATE;TZID=Europe/London:20270216T170000
+DTSTAMP:20261221T101500Z
+ORGANIZER;CN=Kids' clubs:mailto:c_8f2e1d0c9b8a7f6e5d4c3b2a1f0e9d8c7b6a5f4e3
+ d2c1b0a9f8e7d6c5b4a3f2e1d@group.calendar.google.com
+UID:4u2tq1v8h3k9c0b7m5n6p1r2s3@google.com
+ATTENDEE;CUTYPE=INDIVIDUAL;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED;CN=Rose S
+ mith;X-NUM-GUESTS=0:mailto:rose.smith@example.com
+ATTENDEE;CUTYPE=INDIVIDUAL;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=
+ TRUE;CN=smith@family.example;X-NUM-GUESTS=0:mailto:smith@family.example
+X-MICROSOFT-CDO-OWNERAPPTID:-1385270713
+CREATED:20261221T101317Z
+DESCRIPTION:Bring goggles. Rose collects.\n\n-::~:~::~:~:~:~:~:~:~:~:~:~:~:
+ ~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~::~:~::-\
+ nInvitation from Google Calendar: https://calendar.google.com/calendar/\n\
+ nYou are receiving this email because you are an attendee on the event. To
+  stop receiving future updates for this event\, decline this event.\n\n-::
+ ~:~::~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~
+ :~:~:~:~:~:~:~:~:~:~::~:~::-
+LAST-MODIFIED:20261221T101500Z
+LOCATION:Leisure Centre\, Mill Road
+SEQUENCE:0
+STATUS:CONFIRMED
+SUMMARY:Swimming lesson
+TRANSP:OPAQUE
+BEGIN:VALARM
+ACTION:DISPLAY
+DESCRIPTION:This is an event reminder
+TRIGGER:-P0DT0H30M0S
+END:VALARM
+END:VEVENT
+END:VCALENDAR

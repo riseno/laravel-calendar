@@ -52,6 +52,8 @@ sends, and how to check it in real calendar apps.
 | `.updated_at(timestamp)` | `LAST-MODIFIED`, and `DTSTAMP` outside invites |
 | `.links() -> Links` | [Add-to-calendar links](#links) |
 | `.validate() -> Result<(), Error>` | The checks `to_ics` makes, to refuse a form's event before saving it |
+| `.next_after(timestamp) -> Option<Timestamp>` | When it next starts, strictly after `timestamp`: see [when it starts](#when-it-starts) |
+| `.occurrences_after(timestamp) -> impl Iterator<Item = Timestamp>` | Every start after `timestamp`, in order; endless without `times` or `until` |
 
 `{domain}` is `CALENDAR_UID_DOMAIN`, or else `APP_URL`'s host (`localhost` outside an
 application). Set it once: a calendar keeps an event whose uid changed as a copy that no update
@@ -82,6 +84,31 @@ means the end of that day in the start's zone, so that day's occurrence is kept.
 `RSVP=TRUE` only while it's `NeedsAction`). `Rsvp`: `NeedsAction`, `Accepted`, `Declined`,
 `Tentative`, a `laravel::Enum`: a model column, a form field and JSON hold `needs_action` (the default),
 `accepted`, `declined` or `tentative`.
+
+### When it starts
+
+`next_after` and `occurrences_after` follow RFC 5545 §3.3.10 on the wall clock the event is
+written in: its IANA zone, or UTC for a `Timestamp`, a fixed offset or a day.
+
+- The start is the first occurrence, even when the rule wouldn't pick it (§3.8.5.3). `times`
+  counts the `except` days too; `until` is the end of the series as `UNTIL` writes it.
+- Parts the rule leaves out come from the start, as in dateutil: a weekly repeat is on the
+  start's weekday, a monthly one on its day of the month, a yearly one on its date. Days that
+  don't exist are skipped, so monthly from the 31st skips shorter months and yearly from
+  February 29 waits for a leap year. Weeks start on Monday (`WKST=MO`, the default).
+- `on_the(nth, day)` counts within the month for monthly repeats and yearly ones with
+  `in_month`, and within the year for other yearly ones; daily and weekly repeats, which RFC 5545
+  gives no numbers, ignore `nth`, as dateutil does.
+- Daylight saving: the time on the clock stays. A time the clocks skip takes the offset from
+  before the change (§3.3.5; Jiff's `Compatible`, which the `rrule` crate agrees with), so 02:30
+  on the morning New York springs forward is 03:30 EDT and the day keeps its occurrence, where
+  §3.3.10 would drop it. A time that happens twice is the first.
+- An all-day event's days start at midnight UTC. For midnight in a family's zone, start the event
+  at 00:00 in that zone.
+- `None` (an empty iterator) for an event `validate` refuses, and for a rule that picks no day in
+  the 400 years after which the calendar repeats, such as `daily().in_month(2).on_day(30)`.
+- A repeat with no `times` starts a period before the one `after` falls in, so a daily repeat
+  from 1900 takes as long as one from last week. With `times`, it counts from the start.
 
 ## Links
 
@@ -173,6 +200,29 @@ first value), `.all(name)`, `.events()` (every `VEVENT` inside). `Property { nam
 `.param(name)`. Names are capitals; values have TEXT escapes undone; quoted parameter values lose
 their quotes.
 
+An event's times and repeat, in the terms an `Event` is built with:
+
+| `component.` | Reads |
+| --- | --- |
+| `starts_at() -> Result<EventTime, Error>` | `DTSTART`: `Z` → `Utc`, `TZID` → `Zoned`, `VALUE=DATE` (or eight digits) → `Date` |
+| `ends_at() -> Result<EventTime, Error>` | `DTEND`, else the start plus `DURATION` (days on the calendar, hours on the clock), else the start; for a day, the last day (the day before `DTEND`) |
+| `repeat() -> Result<Option<Repeat>, Error>` | `RRULE`: `FREQ` (daily to yearly), `INTERVAL`, `COUNT`, `UNTIL`, `BYDAY`, one `BYMONTHDAY`, one `BYMONTH`, `BYSETPOS` on one weekday (as `on_the`), `WKST` |
+| `except() -> Result<Vec<EventTime>, Error>` | Every `EXDATE` value |
+
+A `TZID` is looked up as an IANA name (also at the end of a globally unique one, such as
+`/mozilla.org/20050126_1/Europe/London`), then as a Windows name (`GMT Standard Time`), then as a
+Windows display name after its offset (`(UTC+00:00) Dublin, Edinburgh, Lisbon, London`, as
+Exchange 2010 writes it, with `UTC` or `GMT`). Windows names map to IANA's as CLDR's
+`windowsZones.xml` says (territory `001`, in `src/calendar/windows_zones.rs`).
+
+`Error::Parse` is a value that isn't a date, time, duration or rule. `Error::Unsupported` is one an
+`Event` can't hold: a floating time, an unknown zone (`Customized Time Zone`), more than one
+`RRULE`, a repeat more often than daily, `BYHOUR`, `BYMINUTE`, `BYSECOND`, `BYWEEKNO`,
+`BYYEARDAY` or any other part, more than one `BYMONTH` or `BYMONTHDAY` value, `BYSETPOS` with
+other than one weekday, and a `WKST` other than Monday on a repeat every few weeks whose days fall
+on both sides of it (`WEEKLY;INTERVAL=2;BYDAY=MO,SU;WKST=SU`). Numbers out of range (`BYDAY=60FR`)
+are left to `validate`, which refuses them as `BadRepeat`. `RDATE` isn't read.
+
 ## Testing your app
 
 `InviteAssertions` for `laravel::mail::MailFake`, over the invites sent and queued to an address,
@@ -225,6 +275,7 @@ or text from outside, so a handler that returns them with `?` refuses the reques
 | `NoAttendees { event }` | ..has no attendees, so its invite would go to nobody: add them with .attendee(..). |
 | `FeedNotRegistered { model }` | `User` isn't a calendar feed of this application: register it with CalendarServiceProvider::new().feed::<User>(). |
 | `Parse { reason }` (422) | That isn't iCalendar text: line 2 ("SUMMARY") isn't a property: it has no `:`. (The line's first 40 characters, control characters escaped.) |
+| `Unsupported { reason }` (422) | That event can't be read: its RRULE has BYHOUR, which a Repeat can't hold. |
 | `NotAReply { reason }` (422) | That calendar isn't a reply to an invite: its METHOD isn't REPLY. |
 
 ## Tables, routes and settings
@@ -305,7 +356,9 @@ Builds go on the T9 drive: `export CARGO_TARGET_DIR=/Volumes/T9/tmp/laravel-cale
 TMPDIR=/Volumes/T9/tmp`, `-j2`.
 
 - SQLite: `cargo test --all-features` (unit, `tests/calendar.rs`, `links.rs`, `feeds.rs`,
-  `invites.rs`, `ticketing.rs`, and the doctests, README's included). `GOLDEN=update` rewrites
+  `invites.rs`, `occurrences.rs`, `reading.rs`, `ticketing.rs`, and the doctests, README's
+  included). `occurrences.rs` checks each start against the `rrule` crate (a dev-dependency)
+  reading the `RRULE` we write. `GOLDEN=update` rewrites
   `tests/golden/*.ics`.
 - PostgreSQL: `docker run -d --rm --name lcal-pg -e POSTGRES_PASSWORD=password -e POSTGRES_DB=calendar -p 55602:5432 postgres:16-alpine`,
   then `TEST_DATABASE_URL=postgres://postgres:password@127.0.0.1:55602/calendar cargo test --features ticketing,laravel/database-postgres --lib --tests -- --test-threads=4`.

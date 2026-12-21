@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+- `Event::next_after(timestamp)` is when an event next starts, for reminders, and
+  `Event::occurrences_after(timestamp)` each start after it: daily to yearly repeats with
+  `every`, `on`, `on_the`, `on_day`, `in_month`, `times`, `until` and `except`, as RFC 5545
+  counts them. A zoned event keeps its time on the clock across daylight saving; a time the
+  clocks skip takes the offset from before the change (02:30 on the morning New York springs
+  forward is 03:30 EDT), as RFC 5545 §3.3.5 reads it. An all-day event's days start at midnight
+  UTC. A repeat that started years ago starts near the time asked about.
+- `Component::starts_at()`, `ends_at()`, `repeat()` and `except()` read an event's `DTSTART`,
+  `DTEND` or `DURATION`, `RRULE` and `EXDATE` back into what `Event` takes, such as an invite
+  from Google Calendar, Outlook or Apple Calendar. Outlook's Windows zone names (`GMT Standard
+  Time`, and Exchange 2010's `(UTC-05:00) Eastern Time (US & Canada)`) are read as the IANA zones
+  CLDR maps them to.
+- `Error::Unsupported` (422): text that is iCalendar but holds something an `Event` can't, such as
+  a repeat every hour, `BYSETPOS` over several days, a floating time or an unknown zone.
+
 ## 0.2.0
 
 Released on 2026-12-20.

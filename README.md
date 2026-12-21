@@ -49,11 +49,13 @@ Every type, method, table and message is in the [reference](docs/api.md).
 
 - [Install](#install)
 - [Build an event](#build-an-event)
+- [When it next starts](#when-it-next-starts)
 - [Add-to-calendar links](#add-to-calendar-links)
 - [Email an invite](#email-an-invite)
 - [Serve a feed](#serve-a-feed)
 - [Give each user a private feed](#give-each-user-a-private-feed)
 - [Read the answers](#read-the-answers)
+- [Read an invite](#read-an-invite)
 - [Tickets from laravel-ticketing](#tickets-from-laravel-ticketing)
 - [Test your app](#test-your-app)
 - [How calendars show it](#how-calendars-show-it)
@@ -142,6 +144,40 @@ let ics: String = calendar.to_ics()?;
   starts, one that starts on a date and ends at a time, a repeat on a number no calendar reads, or
   a URL that isn't a web page. `event.validate()?` checks one from a form before you save it, and
   answers 422.
+
+## When it next starts
+
+For reminders: `next_after(now)` is when the event next starts, and `occurrences_after(now)` is
+each start after it.
+
+```rust
+use laravel::time::civil::{Weekday, date};
+use laravel::time::{Timestamp, ZonedDateTime};
+use laravel_calendar::{Event, Repeat};
+
+let nine_in_london: ZonedDateTime = "2026-12-07T09:00[Europe/London]".parse()?;
+let standup = Event::create("Standup")
+    .starts_at(&nine_in_london)
+    .repeat(Repeat::weekly().on([Weekday::Monday, Weekday::Thursday]))
+    .except(date(2026, 12, 28));
+
+let now: Timestamp = "2026-12-24T12:00:00Z".parse()?;
+assert_eq!(standup.next_after(now), Some("2026-12-31T09:00:00Z".parse()?));   // the 28th is left out
+let next_four: Vec<Timestamp> = standup.occurrences_after(now).take(4).collect();
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+- A zoned event keeps its time on the clock: 09:00 in London is 09:00 GMT in winter and 09:00 BST
+  in summer. A time the clocks skip, such as 01:30 on the morning they go forward, is read with
+  the offset from before the change, as RFC 5545 reads it: that day's occurrence is at 02:30 BST.
+  A time that happens twice when they go back is the first one.
+- The start is the first occurrence. `.times(n)` counts the `.except(..)` days too, and days that
+  don't exist are skipped: monthly from the 31st skips shorter months, yearly from February 29
+  waits for a leap year.
+- `None` once the repeat is over (`.times(..)` or `.until(..)`), for a one-off that has started,
+  and for an event that `validate()` refuses. A repeat that started years ago starts near `now`.
+- An all-day event has no zone, so its days start at midnight UTC. For midnight in a family's
+  zone, start the event at 00:00 in that zone.
 
 ## Add-to-calendar links
 
@@ -304,6 +340,47 @@ async fn rsvp(email: laravel_mailbox::InboundEmail) -> laravel::Result<()> {
 A reply never adds anyone: match it to an attendee you already have. A `From` header can be
 forged too, so only trust it as far as your mail provider checked it (SPF, DKIM, DMARC).
 
+## Read an invite
+
+To make an event of yours from an invite someone emailed, such as one from Google Calendar,
+Outlook or Apple Calendar, read its times and repeat back:
+
+```rust
+use laravel_calendar::{Event, parse};
+
+let ics = "BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nPRODID:Microsoft Exchange Server 2010\r\nBEGIN:VEVENT\r\n\
+    SUMMARY;LANGUAGE=en-GB:PTA meeting\r\nDTSTART;TZID=GMT Standard Time:20270112T190000\r\n\
+    DTEND;TZID=GMT Standard Time:20270112T203000\r\n\
+    RRULE:FREQ=WEEKLY;UNTIL=20270323T190000Z;INTERVAL=2;BYDAY=TU;WKST=SU\r\n\
+    EXDATE;TZID=GMT Standard Time:20270209T190000\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+
+let calendar = parse(ics)?;
+let invite = calendar.events()[0];
+let mut event = Event::create(invite.get("SUMMARY").unwrap_or_default())
+    .starts_at(invite.starts_at()?)   // 19:00 in Europe/London
+    .ends_at(invite.ends_at()?);
+if let Some(repeat) = invite.repeat()? {
+    event = event.repeat(repeat);    // every other Tuesday until March 23
+}
+for day in invite.except()? {
+    event = event.except(day);
+}
+event.validate()?;
+# Ok::<(), laravel_calendar::Error>(())
+```
+
+- **Times**: `Z` is a `Timestamp`, a `TZID` a time in its zone, and `VALUE=DATE` a day. Outlook's
+  Windows zone names (`GMT Standard Time`, or Exchange 2010's `(UTC-05:00) Eastern Time (US &
+  Canada)`) are read as the IANA zones CLDR maps them to. `ends_at()` is `DTEND`, or the start plus
+  `DURATION`; for an all-day event it's the last day, as `.ends_at(..)` takes it.
+- **Repeats**: `repeat()` is the `Repeat` that writes the same `RRULE`. A rule a `Repeat` can't
+  hold, such as every hour, `BYHOUR`, or `BYSETPOS` over several days, is `Error::Unsupported`
+  (422) rather than a repeat that is wider or narrower than the invite's. Outlook's `WKST=SU` is
+  fine, unless it changes which weeks a repeat every few weeks falls in.
+- A time without a zone (floating) or in a zone that is neither IANA's nor Windows' (`Customized
+  Time Zone`) is `Error::Unsupported` too. `RDATE` isn't read, and an invite's change to one
+  occurrence is another `VEVENT` in `events()`, with a `RECURRENCE-ID`.
+
 ## Tickets from laravel-ticketing
 
 With the `ticketing` feature, each holder gets one calendar entry per event: its description lists
@@ -387,6 +464,8 @@ you rely on one.
   can't add: the invite is an attachment.
 - Changing or cancelling one occurrence of a repeating event (`RECURRENCE-ID`), `RDATE`, floating
   times, and to-dos, journals and free/busy.
+- Repeats more often than daily, or by week number, day of the year, hour or position
+  (`BYSETPOS`, except on one weekday), and more than one month or day of the month.
 - Guests of laravel-ticketing (orders without a user) get no calendar entries.
 
 ## Testing the crate

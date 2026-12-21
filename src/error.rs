@@ -78,6 +78,12 @@ pub enum Error {
     #[status(422)]
     Parse { reason: String },
 
+    /// The text is iCalendar, but its event holds something an `Event` can't, such as a repeat
+    /// every hour or a time zone that is neither IANA's nor Windows'.
+    #[error("That event can't be read: {reason}.")]
+    #[status(422)]
+    Unsupported { reason: String },
+
     /// The calendar is iCalendar, but not a reply to an invite.
     #[error("That calendar isn't a reply to an invite: {reason}.")]
     #[status(422)]

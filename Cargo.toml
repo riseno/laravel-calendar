@@ -40,6 +40,8 @@ tracing = "0.1"
 laravel = { package = "laravel-rust", version = "=0.4.0", default-features = false, features = ["database-sqlite", "minijinja"] }
 # A second, independent reader of what the writer writes.
 icalendar = { version = "0.17", default-features = false, features = ["parser"] }
+# An independent expander of the RRULEs we write, to check `occurrences_after` against.
+rrule = "0.14"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 # To check what the application logs during a request.
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }

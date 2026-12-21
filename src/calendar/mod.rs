@@ -12,8 +12,11 @@ use crate::Error;
 
 mod event;
 mod ics;
+mod occurrences;
 pub(crate) mod parse;
+mod read;
 mod timezone;
+mod windows_zones;
 
 pub use event::{Attendee, Event, EventStatus, EventTime, Repeat, Rsvp};
 pub use parse::{Component, Property, parse};
@@ -469,14 +472,18 @@ fn rrule(repeat: &Repeat, start: &EventTime) -> String {
     rule
 }
 
+fn until_value(start: &EventTime, until: &EventTime) -> String {
+    match until_at(start, until) {
+        EventTime::Date(day) => ics::date(day),
+        other => ics::utc(other.timestamp()),
+    }
+}
+
 /// UNTIL is a date for an all-day event and a UTC time otherwise (§3.3.10). A date given to a
 /// timed event keeps that day's occurrence: the end of the day in the start's zone.
-fn until_value(start: &EventTime, until: &EventTime) -> String {
+fn until_at(start: &EventTime, until: &EventTime) -> EventTime {
     match (start, until) {
-        (EventTime::Date(_), until) => match like(start, until) {
-            EventTime::Date(day) => ics::date(day),
-            other => ics::utc(other.timestamp()),
-        },
+        (EventTime::Date(_), until) => like(start, until),
         (start, EventTime::Date(day)) => {
             let tz = match start {
                 EventTime::Zoned(start) => start.time_zone().clone(),
@@ -484,9 +491,9 @@ fn until_value(start: &EventTime, until: &EventTime) -> String {
             };
             let end_of_day =
                 DateTime::from_parts(*day, laravel::time::civil::Time::constant(23, 59, 59, 0));
-            ics::utc(at_in(end_of_day, &tz))
+            EventTime::Utc(at_in(end_of_day, &tz))
         }
-        (_, until) => ics::utc(until.timestamp()),
+        (_, until) => EventTime::Utc(until.timestamp()),
     }
 }
 
