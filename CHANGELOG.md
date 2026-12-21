@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.2.2
+
+Released on 2026-12-21.
 
 - `Repeat` reads back: `frequency()` (the new `Frequency`), `interval()`, `count()`, `until_at()`,
   `days()`, `month_day()` and `month()`, for an app mapping a rule from `Component::repeat()` to its
