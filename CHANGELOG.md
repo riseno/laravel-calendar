@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.3.1
+
+Released on 2026-12-23.
 
 - The `organization` feature, with laravel-organization 0.5: a private feed's link keeps the
   organization it was made in, and the feed route reads the owner and calls `calendar_feed`

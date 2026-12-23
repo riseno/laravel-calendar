@@ -1,6 +1,6 @@
 [package]
 name = "laravel-calendar"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2024"
 rust-version = "1.99"
 description = "Calendars for Laravel Rust: iCalendar feeds people subscribe to, private signed feed links, email invites with updates and cancellations that Gmail and Outlook can accept, and add-to-calendar links for Google, Outlook, Microsoft 365, Yahoo and .ics."
