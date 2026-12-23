@@ -151,6 +151,7 @@ attendees are left out, of `ics()` too. A repeating event: Google gets its `RRUL
 | `.calendar_feed_url() -> Result<FeedUrl>` | The row's signed link, made on first use, the same afterwards; a new one when `APP_KEY` and `APP_PREVIOUS_KEYS` no longer open the old (keep a rotated key in `APP_PREVIOUS_KEYS` while subscriptions should work) |
 | `.revoke_calendar_feed()` | Deletes the row's token: its links answer 404 |
 | `CalendarServiceProvider::new().feed::<M>()` | Serves `M`'s feeds; without it `calendar_feed_url` is `Error::FeedNotRegistered` |
+| `.scoped_feed::<M>()` (feature `organization`, `M: BelongsToTenant`) | Serves the feeds of a model scoped to a laravel-organization organization: the row is read with `M::scoped()` inside the link's organization; a link made outside any is `laravel_organization::Error::NoCurrentOrganization` |
 | `FeedUrl::new(url)`, `.https()`, `.webcal()`, `Display` | A feed's two links; serializes as `{"https", "webcal"}`; `Debug` leaves out the query |
 
 The private route is `GET /calendar/feeds/feed.ics?token=..&signature=..`, outside the `web` group
@@ -169,6 +170,17 @@ Rotating `APP_KEY` is Laravel's: put the old key in `APP_PREVIOUS_KEYS`, and the
 their signature and their token's encrypted copy. Calendar apps never learn a new link, so keep
 the old key there for as long as subscriptions should work. Once it's gone, the old links answer
 403, and `calendar_feed_url()` makes a new token and link that each subscriber adds again.
+
+With the `organization` feature, a link keeps the organization that was current when
+`calendar_feed_url()` made it (`organization_id`, `0` outside one), and an owner has a link in
+each organization; `revoke_calendar_feed()` revokes the current organization's. The route reads
+the token on the central database (`laravel_organization::central`) outside any organization,
+then the organization again, as `InOrganization` does for a job: trashed or deleted is a 404,
+suspended is `laravel_organization::Error::Suspended` (403). It loads the owner and calls
+`calendar_feed` inside `organization.execute(..)`, so the guard and row-level security apply to
+both, and a scoped owner of another organization is a 404. An `OrganizationPurged` listener
+deletes the organization's links. `calendar_feed_tokens` isn't a scoped table and needs no
+policy: `require_row_level_security()` starts with it.
 
 ## Invites
 
@@ -301,7 +313,7 @@ or text from outside, so a handler that returns them with `?` refuses the reques
 
 | Table | Columns |
 | --- | --- |
-| `calendar_feed_tokens` | `id`, `owner_type` (the model's morph name), `owner_id` (its key), `token_hash` (SHA-256 hex, unique), `token` (encrypted with `APP_KEY`), timestamps; unique (`owner_type`, `owner_id`) |
+| `calendar_feed_tokens` | `id`, `owner_type` (the model's morph name), `owner_id` (its key), `organization_id` (the link's organization, `0` outside one and without the `organization` feature), `token_hash` (SHA-256 hex, unique), `token` (encrypted with `APP_KEY`), timestamps; unique (`owner_type`, `owner_id`, `organization_id`) |
 | `calendar_sequences` | `id`, `uid` (unique), `sequence`, `fingerprint` (SHA-256 hex), timestamps |
 
 | Setting | Does |
@@ -375,12 +387,14 @@ Builds go on the T9 drive: `export CARGO_TARGET_DIR=/Volumes/T9/tmp/laravel-cale
 TMPDIR=/Volumes/T9/tmp`, `-j2`.
 
 - SQLite: `cargo test --all-features` (unit, `tests/calendar.rs`, `links.rs`, `feeds.rs`,
-  `invites.rs`, `occurrences.rs`, `reading.rs`, `ticketing.rs`, and the doctests, README's
-  included). `occurrences.rs` checks each start against the `rrule` crate (a dev-dependency)
-  reading the `RRULE` we write. `GOLDEN=update` rewrites
-  `tests/golden/*.ics`.
+  `invites.rs`, `occurrences.rs`, `reading.rs`, `ticketing.rs`, `organizations.rs`, and the
+  doctests, README's included). `organizations.rs` serves a family's household, a scoped model,
+  with laravel-organization's row-level security on; on PostgreSQL its application connects as
+  `calendar_app`, a role that's neither a superuser nor `BYPASSRLS`, with
+  `ORGANIZATION_REQUIRE_RLS=true`. `occurrences.rs` checks each start against the `rrule` crate
+  (a dev-dependency) reading the `RRULE` we write. `GOLDEN=update` rewrites `tests/golden/*.ics`.
 - PostgreSQL: `docker run -d --rm --name lcal-pg -e POSTGRES_PASSWORD=password -e POSTGRES_DB=calendar -p 55602:5432 postgres:16-alpine`,
-  then `TEST_DATABASE_URL=postgres://postgres:password@127.0.0.1:55602/calendar cargo test --features ticketing,laravel/database-postgres --lib --tests -- --test-threads=4`.
+  then `TEST_DATABASE_URL=postgres://postgres:password@127.0.0.1:55602/calendar cargo test --features ticketing,organization,laravel/database-postgres --lib --tests -- --test-threads=4`.
 - MySQL: `docker run -d --rm --name lcal-mysql -e MYSQL_ROOT_PASSWORD=password -e MYSQL_DATABASE=calendar -p 33436:3306 mysql:8.4`,
   then the same with `TEST_DATABASE_URL=mysql://root:password@127.0.0.1:33436/calendar` and `laravel/database-mysql`.
 - One container at a time. Each test creates `calendar_{pid}_{n}` and drops it.

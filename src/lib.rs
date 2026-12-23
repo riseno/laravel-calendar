@@ -7,6 +7,7 @@ mod http;
 mod links;
 mod mail;
 mod models;
+mod organization;
 mod service_provider;
 #[cfg(feature = "ticketing")]
 pub mod ticketing;

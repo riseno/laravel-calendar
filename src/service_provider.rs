@@ -56,10 +56,35 @@ impl CalendarServiceProvider {
     /// # }
     /// let provider = laravel_calendar::CalendarServiceProvider::new().feed::<User>();
     /// ```
+    ///
+    /// With the `organization` feature, a link made inside an organization has its feed read
+    /// inside it; register a model scoped to one with [`scoped_feed`](Self::scoped_feed) instead.
     #[must_use]
     pub fn feed<M: CalendarFeed>(mut self) -> Self {
-        let (morph, load) = feed::loader::<M>();
-        self.feeds.0.insert(morph, load);
+        self.feeds.0.insert(M::META.morph, feed::feed::<M>());
+        self
+    }
+
+    /// Serves a private feed for each row of `M`, a model scoped to a laravel-organization
+    /// organization (`#[belongs_to_organization]`), such as a family's home. A row's link is made
+    /// inside its organization, and its feed reads the row with `M::scoped()` inside that
+    /// organization, so the guard and row-level security hold for it and another organization's
+    /// row isn't found. Feature `organization`.
+    ///
+    /// ```no_run
+    /// # use laravel::model::model;
+    /// # use laravel_organization::belongs_to_organization;
+    /// # #[belongs_to_organization]
+    /// # #[model] pub struct Household { pub id: i64, pub organization_id: i64 }
+    /// # impl laravel_calendar::CalendarFeed for Household {
+    /// #     async fn calendar_feed(&self) -> laravel::Result<laravel_calendar::Calendar> { unimplemented!() }
+    /// # }
+    /// let provider = laravel_calendar::CalendarServiceProvider::new().scoped_feed::<Household>();
+    /// ```
+    #[cfg(feature = "organization")]
+    #[must_use]
+    pub fn scoped_feed<M: CalendarFeed + laravel_organization::BelongsToTenant>(mut self) -> Self {
+        self.feeds.0.insert(M::META.morph, feed::scoped_feed::<M>());
         self
     }
 
@@ -99,6 +124,8 @@ impl ServiceProvider for CalendarServiceProvider {
         if let Some(listen) = self.ticketing {
             listen(app);
         }
+        #[cfg(feature = "organization")]
+        app.events().listen(crate::organization::purged);
         // Outside the web group: calendar apps keep no session and send no CSRF token.
         app.routing().routes(|route| {
             route

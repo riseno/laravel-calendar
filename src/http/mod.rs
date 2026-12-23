@@ -10,9 +10,9 @@ use laravel::routing::{Handler, Route, Router};
 use laravel::session::StartSession;
 use serde::Serialize;
 
-use crate::Error;
 use crate::calendar::{self, Calendar};
 use crate::models::feed::{self, Feeds, OwnerRow};
+use crate::{Error, organization};
 
 /// A calendar answers `text/calendar; charset=utf-8`. An event that can't be written (one without
 /// a start, say) is left out with a warning in the log that names it, so one bad row doesn't take
@@ -89,22 +89,25 @@ pub(crate) struct FeedToken {
 }
 
 /// `GET /calendar/feeds/feed.ics?token=..`: a private feed, behind its signature. A token that was
-/// revoked, or whose owner is gone, is a 404. `CalendarFeed::calendar_feed_url` links to it.
+/// revoked, or whose owner or organization is gone, is a 404. The owner is read inside the
+/// organization its link was made in. `CalendarFeed::calendar_feed_url` links to it.
 pub(crate) async fn feed(
     Query(FeedToken { token }): Query<FeedToken>,
 ) -> laravel::Result<Response> {
-    let owner = db::table(feed::TABLE)
-        .select(["owner_type", "owner_id"])
-        .filter(col("token_hash").eq(feed::hash(&token)))
-        .first::<OwnerRow>()
-        .await?
-        .ok_or_else(|| laravel::abort(404))?;
+    let owner = organization::central(|| {
+        db::table(feed::TABLE)
+            .select(["owner_type", "owner_id", "organization_id"])
+            .filter(col("token_hash").eq(feed::hash(&token)))
+            .first::<OwnerRow>()
+    })
+    .await?
+    .ok_or_else(|| laravel::abort(404))?;
     let feeds = laravel::resolve::<Feeds>().await?;
-    let load = feeds
+    let feed = feeds
         .0
         .get(owner.owner_type.as_str())
         .ok_or_else(|| laravel::abort(404))?;
-    let calendar = load(owner.owner_id)
+    let calendar = organization::within(owner.organization_id, || (feed.load)(owner.owner_id))
         .await?
         .ok_or_else(|| laravel::abort(404))?;
     Ok(calendar.into_response())
