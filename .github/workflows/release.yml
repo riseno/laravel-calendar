@@ -61,9 +61,10 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v7
-      # The notes are the version's CHANGELOG entry, up to the next heading.
+      # The notes are the version's CHANGELOG entry, up to the next heading. A 0.2 release comes
+      # after 0.3's, so it isn't marked the latest.
       - run: |
           awk -v heading="## ${GITHUB_REF_NAME#v}" '$0 == heading { found = 1; next } found && /^## / { exit } found' CHANGELOG.md > notes.md
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --latest=false --title "$GITHUB_REF_NAME" --notes-file notes.md
         env:
           GH_TOKEN: ${{ github.token }}
