@@ -4,7 +4,7 @@ Calendars for [Laravel Rust](https://github.com/laravel/rust-framework): iCalend
 people subscribe to, private feed links per user, email invites that Gmail, Outlook and Apple Mail
 offer to accept, with updates and cancellations, and add-to-calendar links for Google, Outlook.com,
 Microsoft 365, Yahoo and `.ics`. With the `ticketing` feature, laravel-ticketing's events and
-tickets too.
+tickets too, and with `organization`, private feeds inside laravel-organization's organizations.
 
 ## At a glance
 
@@ -54,6 +54,7 @@ Every type, method, table and message is in the [reference](docs/api.md).
 - [Email an invite](#email-an-invite)
 - [Serve a feed](#serve-a-feed)
 - [Give each user a private feed](#give-each-user-a-private-feed)
+- [A feed per team or home in an organization](#a-feed-per-team-or-home-in-an-organization)
 - [Read the answers](#read-the-answers)
 - [Read an invite](#read-an-invite)
 - [Tickets from laravel-ticketing](#tickets-from-laravel-ticketing)
@@ -67,7 +68,8 @@ Every type, method, table and message is in the [reference](docs/api.md).
 ```toml
 [dependencies]
 laravel-calendar = "0.3"
-# laravel-calendar = { version = "0.3", features = ["ticketing"] }   # with laravel-ticketing 0.4
+# laravel-calendar = { version = "0.3", features = ["ticketing"] }      # with laravel-ticketing 0.4
+# laravel-calendar = { version = "0.3", features = ["organization"] }   # with laravel-organization 0.5
 ```
 
 laravel-calendar 0.3 is for laravel-rust 0.5; 0.2 is for laravel-rust 0.4 and 0.1 for laravel-rust 0.3.
@@ -333,6 +335,66 @@ user.revoke_calendar_feed().await?;          // that link stops working; the nex
   `calendar_feed_url()` hands out a new one that each subscriber has to add again.
 - Show both links: `url.webcal()` opens Apple Calendar's and Outlook's subscribe dialog, and
   `url.https()` goes in Google Calendar's "From URL".
+
+## A feed per team or home in an organization
+
+With the `organization` feature, a private feed's link keeps the
+[laravel-organization](https://github.com/riseno/laravel-organization) organization it was made
+in, and its feed is read inside that organization, under its guard and row-level security.
+
+```toml
+laravel-calendar = { version = "0.3", features = ["organization"] }
+laravel-organization = "0.5"
+```
+
+```rust,no_run
+# #[cfg(feature = "organization")]
+# mod example {
+use laravel::model::model;
+use laravel_calendar::{Calendar, CalendarFeed, CalendarServiceProvider};
+use laravel_organization::belongs_to_organization;
+
+#[belongs_to_organization]
+#[model]
+pub struct Household {
+    pub id: i64,
+    pub organization_id: i64,
+    pub name: String,
+}
+
+impl CalendarFeed for Household {
+    async fn calendar_feed(&self) -> laravel::Result<Calendar> {
+        // Inside the household's organization: read its rows with ::scoped(), as in a request...
+        Ok(Calendar::create(&self.name))
+    }
+}
+
+# fn register(providers: &mut laravel::foundation::Providers) {
+providers.add(CalendarServiceProvider::new().scoped_feed::<Household>());
+# }
+// In a request behind IdentifyOrganization, or inside organization.execute(..)
+# async fn example(household: Household) -> laravel::Result<()> {
+let url = household.calendar_feed_url().await?;
+household.revoke_calendar_feed().await?;   // a reset: the old link answers 404
+# Ok(()) }
+# }
+```
+
+- `scoped_feed::<M>()` is for a model scoped to an organization (`#[belongs_to_organization]`):
+  the feed reads the row with `M::scoped()` inside the link's organization, so another
+  organization's row is a 404 on every database, and a link made outside any organization is
+  laravel-organization's `NoCurrentOrganization`. A project's model (`#[belongs_to_project]`)
+  isn't supported: the link keeps the organization, not the project.
+- `feed::<M>()` stays for a model that isn't scoped, such as your `User`: a link made inside an
+  organization has its feed read inside it, and the user has a link for each organization. It
+  works until it's revoked, so revoke it when they leave, in a `MemberRemoved` listener:
+  `event.organization.execute(|| user.revoke_calendar_feed())`.
+- The route finds the token outside any organization (`calendar_feed_tokens` isn't scoped, and
+  it's on the central database), then reads the organization again on every request, as
+  `InOrganization` does for a job: a trashed or deleted organization's feeds answer 404, and a
+  suspended one's 403 until it's unsuspended. A purge deletes its links.
+- Row-level security needs nothing more: the row and your `calendar_feed` run in `execute`'s
+  transaction, with the organization set.
 
 ## Read the answers
 

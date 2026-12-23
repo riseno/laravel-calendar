@@ -9,7 +9,7 @@ use laravel::db::{self, col, values};
 use laravel::model::Model;
 use sha2::{Digest, Sha256};
 
-use crate::{Calendar, Error, FeedUrl};
+use crate::{Calendar, Error, FeedUrl, organization};
 
 pub(crate) const TABLE: &str = "calendar_feed_tokens";
 
@@ -62,7 +62,7 @@ pub trait CalendarFeed: Model {
     /// the database can't be reached, or there's no `APP_KEY` to sign and encrypt with.
     fn calendar_feed_url(&self) -> impl Future<Output = laravel::Result<FeedUrl>> + Send {
         let owner = Owner::of(self);
-        async move { owner.url().await }
+        async move { organization::central(|| owner.url()).await }
     }
 
     /// Stops this row's feed link working. The next [`calendar_feed_url`](Self::calendar_feed_url)
@@ -80,30 +80,47 @@ pub trait CalendarFeed: Model {
     fn revoke_calendar_feed(&self) -> impl Future<Output = laravel::Result<()>> + Send {
         let owner = Owner::of(self);
         async move {
-            owner.rows().delete().await?;
+            organization::central(|| owner.rows().delete()).await?;
             Ok(())
         }
     }
 }
 
 type Loaded = Pin<Box<dyn Future<Output = laravel::Result<Option<Calendar>>> + Send>>;
-type Loader = fn(String) -> Loaded;
+
+/// How the feed route loads a row's calendar from its key.
+#[derive(Clone, Copy)]
+pub(crate) struct Feed {
+    pub(crate) load: fn(String) -> Loaded,
+    /// Whether the model is scoped to an organization, so that its rows have links only inside
+    /// one.
+    scoped: bool,
+}
 
 /// The models whose feeds the application serves, by morph name.
 #[derive(Clone, Default)]
-pub(crate) struct Feeds(pub(crate) HashMap<&'static str, Loader>);
+pub(crate) struct Feeds(pub(crate) HashMap<&'static str, Feed>);
 
-/// The morph name of `M` and how to load a row's calendar from its key.
-pub(crate) fn loader<M: CalendarFeed>() -> (&'static str, Loader) {
-    (M::META.morph, |key| Box::pin(load::<M>(key)))
+/// `M`'s feed, its row read by its key.
+pub(crate) fn feed<M: CalendarFeed>() -> Feed {
+    Feed {
+        load: |key| Box::pin(load::<M>(key)),
+        scoped: false,
+    }
+}
+
+/// `M`'s feed, its row read by its key inside the link's organization, as the guard asks: another
+/// organization's row isn't found.
+#[cfg(feature = "organization")]
+pub(crate) fn scoped_feed<M: CalendarFeed + laravel_organization::BelongsToTenant>() -> Feed {
+    Feed {
+        load: |key| Box::pin(load_scoped::<M>(key)),
+        scoped: true,
+    }
 }
 
 async fn load<M: CalendarFeed>(key: String) -> laravel::Result<Option<Calendar>> {
-    // The key as it was written (strings, UUIDs, ULIDs), else as a number. String first: a string
-    // key that reads as JSON, such as `"alice"` with its quotes, is still that row's own.
-    let key: M::Key =
-        serde_json::from_value(key.clone().into()).or_else(|_| serde_json::from_str(&key))?;
-    let mut query = db::table(M::META.table).filter(M::META.key.eq(key));
+    let mut query = db::table(M::META.table).filter(M::META.key.eq(key_of::<M>(&key)?));
     if let Some(connection) = M::META.connection {
         query = query.connection(connection);
     }
@@ -111,6 +128,23 @@ async fn load<M: CalendarFeed>(key: String) -> laravel::Result<Option<Calendar>>
         return Ok(None);
     };
     Ok(Some(owner.calendar_feed().await?))
+}
+
+#[cfg(feature = "organization")]
+async fn load_scoped<M: CalendarFeed + laravel_organization::BelongsToTenant>(
+    key: String,
+) -> laravel::Result<Option<Calendar>> {
+    let query = M::scoped().filter(M::META.key.eq(key_of::<M>(&key)?));
+    let Some(owner) = query.first().await? else {
+        return Ok(None);
+    };
+    Ok(Some(owner.calendar_feed().await?))
+}
+
+/// The key as it was written (strings, UUIDs, ULIDs), else as a number. String first: a string key
+/// that reads as JSON, such as `"alice"` with its quotes, is still that row's own.
+fn key_of<M: Model>(key: &str) -> serde_json::Result<M::Key> {
+    serde_json::from_value(key.into()).or_else(|_| serde_json::from_str(key))
 }
 
 pub(crate) fn hash(token: &str) -> String {
@@ -121,6 +155,7 @@ pub(crate) fn hash(token: &str) -> String {
 pub(crate) struct OwnerRow {
     pub owner_type: String,
     pub owner_id: String,
+    pub organization_id: i64,
 }
 
 #[derive(db::FromRow)]
@@ -132,6 +167,8 @@ struct Owner {
     kind: &'static str,
     model: &'static str,
     key: String,
+    /// The organization the link is for, the current one, `0` outside one.
+    organization: i64,
 }
 
 impl Owner {
@@ -140,23 +177,27 @@ impl Owner {
             kind: M::META.morph,
             model: M::META.name,
             key: M::META.key.get(model).to_string(),
+            organization: organization::current(),
         }
     }
 
     fn rows(&self) -> db::Builder {
-        db::table(TABLE).filter(col("owner_type").eq(self.kind) & col("owner_id").eq(&self.key))
+        db::table(TABLE).filter(
+            col("owner_type").eq(self.kind)
+                & col("owner_id").eq(&self.key)
+                & col("organization_id").eq(self.organization),
+        )
     }
 
     async fn url(&self) -> laravel::Result<FeedUrl> {
-        let registered = laravel::resolve::<Feeds>()
-            .await
-            .is_ok_and(|feeds| feeds.0.contains_key(self.kind));
-        if !registered {
+        let feeds = laravel::resolve::<Feeds>().await;
+        let Some(feed) = feeds.ok().and_then(|feeds| feeds.0.get(self.kind).copied()) else {
             return Err(Error::FeedNotRegistered {
                 model: self.model.to_owned(),
             }
             .into());
-        }
+        };
+        organization::needed(feed.scoped, self.organization)?;
         let token = self.token().await?;
         Ok(FeedUrl::new(laravel::url::signed_route(
             crate::http::feed,
@@ -187,6 +228,7 @@ impl Owner {
                 .insert_or_ignore(values! {
                     owner_type: self.kind,
                     owner_id: &self.key,
+                    organization_id: self.organization,
                     token_hash: &token_hash,
                     token: &encrypted,
                     created_at: now,

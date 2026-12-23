@@ -121,6 +121,51 @@ impl CalendarFeed for Unregistered {
     }
 }
 
+/// A family's homes and outings, each a laravel-organization organization's rows, as Housebell's
+/// households are. Their tables are `tests/organization-migrations`'.
+#[cfg(feature = "organization")]
+pub mod families {
+    use laravel::model::model;
+    use laravel::time::Timestamp;
+    use laravel_calendar::{Calendar, CalendarFeed, Event};
+    use laravel_organization::{BelongsToTenant, belongs_to_organization};
+
+    #[belongs_to_organization]
+    #[model]
+    pub struct Household {
+        pub id: i64,
+        pub organization_id: i64,
+        pub name: String,
+    }
+
+    #[belongs_to_organization]
+    #[model]
+    pub struct Outing {
+        pub id: i64,
+        pub organization_id: i64,
+        pub household_id: i64,
+        pub title: String,
+        pub starts_at: Timestamp,
+    }
+
+    impl CalendarFeed for Household {
+        async fn calendar_feed(&self) -> laravel::Result<Calendar> {
+            let outings = Outing::scoped()
+                .filter(Outing::household_id.eq(self.id))
+                .order_by(Outing::id)
+                .get()
+                .await?;
+            Ok(
+                Calendar::create(&self.name).events(outings.iter().map(|outing| {
+                    Event::create(&outing.title)
+                        .uid_for(outing)
+                        .starts_at(outing.starts_at)
+                })),
+            )
+        }
+    }
+}
+
 /// `GET /calendars/team.ics`: every booking, a public feed.
 pub async fn team() -> laravel::Result<Calendar> {
     let bookings = Booking::query().order_by(Booking::id).get().await?;
@@ -130,7 +175,8 @@ pub async fn team() -> laravel::Result<Calendar> {
 /// Several instances of one application on one database.
 pub struct Cluster {
     pub apps: Vec<Application>,
-    url: String,
+    /// The database's URL.
+    pub url: String,
     database: Database,
 }
 
@@ -249,6 +295,8 @@ pub fn configure_on(url: &str) -> ApplicationBuilder {
             #[cfg(feature = "ticketing")]
             providers.add(laravel_ticketing::TicketingServiceProvider::new());
             let calendar = CalendarServiceProvider::new().feed::<User>().feed::<Team>();
+            #[cfg(feature = "organization")]
+            let calendar = calendar.scoped_feed::<families::Household>();
             #[cfg(feature = "ticketing")]
             let calendar = calendar.ticketing::<User>();
             providers.add(calendar);
@@ -269,10 +317,14 @@ fn at_now(app: Application) -> Application {
 
 /// `n` instances on a new, migrated database.
 pub async fn cluster(n: usize) -> Cluster {
+    cluster_with(n, configure_on).await
+}
+
+/// `n` instances on a new database, as `configure` sets one up on its URL, migrated with its
+/// migrations.
+pub async fn cluster_with(n: usize, configure: impl Fn(&str) -> ApplicationBuilder) -> Cluster {
     let (url, database) = new_database();
-    let apps: Vec<Application> = (0..n)
-        .map(|_| at_now(configure_on(&url).create()))
-        .collect();
+    let apps: Vec<Application> = (0..n).map(|_| at_now(configure(&url).create())).collect();
     apps[0]
         .command("migrate:fresh --force")
         .await

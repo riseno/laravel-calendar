@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+- The `organization` feature, with laravel-organization 0.5: a private feed's link keeps the
+  organization it was made in, and the feed route reads the owner and calls `calendar_feed`
+  inside that organization (`organization.execute`), so a feed per team or home works under
+  laravel-organization's guard and required row-level security. It answered 500 before, as the
+  owner was read outside any organization. `CalendarServiceProvider::scoped_feed::<M>()` serves a
+  `#[belongs_to_organization]` model's feeds and reads the row with `M::scoped()`, so another
+  organization's row is a 404, on every database; a link to one made outside any organization is
+  `NoCurrentOrganization`. A `feed::<M>()` link made inside an organization is read inside it, one
+  link per organization. A trashed or deleted organization's feeds answer 404 and a suspended
+  one's 403, as `InOrganization` refuses a job, and a purge deletes its links. The token is looked
+  up on the central database.
+
+Upgrading: one migration adds `organization_id` to `calendar_feed_tokens` (`0` for the links
+there, which work as before) and makes its unique key (`owner_type`, `owner_id`,
+`organization_id`): run `migrate`.
+
 ## 0.3.0
 
 Released on 2026-12-23.
