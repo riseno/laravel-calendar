@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.0
+
+Released on 2026-12-23.
+
+- Laravel Rust 0.5.0 support (`laravel-rust =0.5.0`), and laravel-ticketing 0.4 for the `ticketing` feature. 0.2 is for laravel-rust 0.4. No forced changes to the public API.
+- The one write outside a transaction (replacing a feed token that can no longer be decrypted) is a delete by token, so a repeat after a dropped connection changes nothing; the insert runs in a transaction.
+
+Upgrading: no migrations.
+
 ## 0.2.2
 
 Released on 2026-12-21.

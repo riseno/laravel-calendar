@@ -66,11 +66,11 @@ Every type, method, table and message is in the [reference](docs/api.md).
 
 ```toml
 [dependencies]
-laravel-calendar = "0.2"
-# laravel-calendar = { version = "0.2", features = ["ticketing"] }   # with laravel-ticketing 0.3
+laravel-calendar = "0.3"
+# laravel-calendar = { version = "0.3", features = ["ticketing"] }   # with laravel-ticketing 0.4
 ```
 
-laravel-calendar 0.2 is for laravel-rust 0.4; 0.1 is for laravel-rust 0.3.
+laravel-calendar 0.3 is for laravel-rust 0.5; 0.2 is for laravel-rust 0.4 and 0.1 for laravel-rust 0.3.
 
 ```rust,no_run
 # use laravel::Application;
@@ -81,7 +81,7 @@ Application::configure().with_providers(|providers| {
 ```
 
 Then `cargo run -- migrate`: the package keeps two tables, `calendar_feed_tokens` and
-`calendar_sequences`. It needs Laravel Rust 0.3 with a database (SQLite, PostgreSQL or MySQL), an
+`calendar_sequences`. It needs Laravel Rust 0.5 with a database (SQLite, PostgreSQL or MySQL), an
 `APP_KEY`, and `APP_URL` set to the public URL, as links in email and feeds use it: in production,
 the application doesn't start without one.
 
