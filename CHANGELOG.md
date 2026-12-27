@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.0
+
+Released on 2026-12-27.
+
+- Laravel Rust 0.7.0 support (`laravel-rust =0.7.0`), with laravel-ticketing 0.5 for the `ticketing` feature and laravel-organization 0.6 for the `organization` feature. 0.3 is for laravel-rust 0.5. No forced changes to the public API.
+
+Upgrading: no migrations.
+
 ## 0.3.1
 
 Released on 2026-12-23.

@@ -67,12 +67,13 @@ Every type, method, table and message is in the [reference](docs/api.md).
 
 ```toml
 [dependencies]
-laravel-calendar = "0.3"
-# laravel-calendar = { version = "0.3", features = ["ticketing"] }      # with laravel-ticketing 0.4
-# laravel-calendar = { version = "0.3", features = ["organization"] }   # with laravel-organization 0.5
+laravel-calendar = "0.4"
+# laravel-calendar = { version = "0.4", features = ["ticketing"] }      # with laravel-ticketing 0.5
+# laravel-calendar = { version = "0.4", features = ["organization"] }   # with laravel-organization 0.6
 ```
 
-laravel-calendar 0.3 is for laravel-rust 0.5; 0.2 is for laravel-rust 0.4 and 0.1 for laravel-rust 0.3.
+laravel-calendar 0.4 is for laravel-rust 0.7; 0.3 is for laravel-rust 0.5, 0.2 for laravel-rust 0.4 and 0.1 for
+laravel-rust 0.3.
 
 ```rust,no_run
 # use laravel::Application;
@@ -83,7 +84,7 @@ Application::configure().with_providers(|providers| {
 ```
 
 Then `cargo run -- migrate`: the package keeps two tables, `calendar_feed_tokens` and
-`calendar_sequences`. It needs Laravel Rust 0.5 with a database (SQLite, PostgreSQL or MySQL), an
+`calendar_sequences`. It needs Laravel Rust 0.7 with a database (SQLite, PostgreSQL or MySQL), an
 `APP_KEY`, and `APP_URL` set to the public URL, as links in email and feeds use it: in production,
 the application doesn't start without one.
 
@@ -343,8 +344,8 @@ With the `organization` feature, a private feed's link keeps the
 in, and its feed is read inside that organization, under its guard and row-level security.
 
 ```toml
-laravel-calendar = { version = "0.3", features = ["organization"] }
-laravel-organization = "0.5"
+laravel-calendar = { version = "0.4", features = ["organization"] }
+laravel-organization = "0.6"
 ```
 
 ```rust,no_run
